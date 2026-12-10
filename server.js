@@ -333,7 +333,7 @@ async function selfCheck() {
     : '没配公网地址，验证码图可能拉不到（只影响入群验证）', 'optional', '在「更多功能」里填一个公网地址')
   add('公网链接固定（Tailscale Funnel）', FUNNEL_CHECK_FLAG.lastError.length === 0,
     FUNNEL_CHECK_FLAG.lastError.length === 0
-      ? `funnel ${Math.max(1, Number(config.funnelPort) || 8444)} → 127.0.0.1:${config.port}（重启后自动修复）`
+      ? `funnel ${Math.max(1, Number(config.funnelPort) || 443)}${('/' + String(config.funnelPath ?? '/qqbot').replace(/^\/+|\/+$/g, ''))} → 127.0.0.1:${config.port}（重启后自动修复）`
       : FUNNEL_CHECK_FLAG.lastError, 'optional', '点「修复公网地址」或检查 Tailscale 是否登录')
   const withMembers = state.groups.filter((g) => Array.isArray(g.memberList) && g.memberList.length > 0)
   add('群成员名单', withMembers.length > 0, withMembers.length > 0
@@ -494,10 +494,23 @@ function startVerification(accountId, groupOpenid, memberOpenid, memberName) {
 }
 
 /** 验证图地址（平台要能访问，所以用配置里的公网地址，没有就用局域网）。 */
+function publicPanelBase() {
+  const config = getConfig()
+  const base = String(config.publicBaseUrl ?? '').trim()
+  if (base.length > 0) {
+    const normalized = base.replace(/\/+$/, '')
+    const path = '/' + String(config.funnelPath ?? '/qqbot').replace(/^\/+|\/+$/g, '')
+    // 已经包含 /qqbot 就不再重复拼
+    return normalized.endsWith(path) ? normalized : `${normalized}${path}`
+  }
+  return `http://127.0.0.1:${config.port}`
+}
+
+/** 验证图地址：跟随固定的公网 /qqbot 入口。 */
 function verifyImageUrl(id) {
   const config = getConfig()
   const base = String(config.publicBaseUrl ?? '').trim()
-  if (base.length > 0) return `${base.replace(/\/+$/, '')}/verify/${id}.png`
+  if (base.length > 0) return `${publicPanelBase()}/verify/${id}.png`
   // 没配公网地址：用局域网 IP（QQ 平台通常拉不到，但本地测试可用）
   const port = config.port
   for (const entries of Object.values(networkInterfaces())) {
@@ -1955,7 +1968,7 @@ function snapshot() {
           updatedAt: group.updatedAt,
           // 分群网页
           pageToken: group.pageToken,
-          pageUrl: group.pageToken ? `http://127.0.0.1:${getConfig().port}/g/${group.pageToken}` : '',
+          pageUrl: group.pageToken ? `${publicPanelBase()}/g/${group.pageToken}` : '',
           pageExpiresAt: group.pageExpiresAt || '',
           pagePermissions: group.pagePermissions !== null && typeof group.pagePermissions === 'object'
             ? { say: group.pagePermissions.say === true, joinApprove: group.pagePermissions.joinApprove === true, settings: group.pagePermissions.settings === true }
@@ -2013,7 +2026,8 @@ function snapshot() {
     },
     publicBaseUrl: String(getConfig().publicBaseUrl ?? ''),
     funnel: {
-      port: Math.max(1, Number(getConfig().funnelPort) || 8444),
+      port: Math.max(1, Number(getConfig().funnelPort) || 443),
+      path: '/' + String(getConfig().funnelPath ?? '/qqbot').replace(/^\/+|\/+$/g, ''),
       autoRepair: getConfig().funnelAutoRepair !== false,
       ok: FUNNEL_CHECK_FLAG.lastError.length === 0,
       lastError: FUNNEL_CHECK_FLAG.lastError,
@@ -2035,6 +2049,14 @@ function findGroup(stateRef, accountId, groupOpenid) {
 
 const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+  // Tailscale Funnel 用 /qqbot 前缀转发到本服务：在内部路由层去掉前缀。
+  // 页面自身会带上同一前缀，所以 API、分群页、验证码图都能在子路径下工作。
+  const funnelPath = '/' + String(getConfig().funnelPath ?? '/qqbot').replace(/^\/+|\/+$/g, '')
+  if (url.pathname === funnelPath || url.pathname === `${funnelPath}/`) {
+    url.pathname = '/'
+  } else if (url.pathname.startsWith(`${funnelPath}/`)) {
+    url.pathname = url.pathname.slice(funnelPath.length)
+  }
   try {
     if (url.pathname === '/favicon.ico') {
       res.writeHead(204)
@@ -2106,7 +2128,7 @@ const server = createServer(async (req, res) => {
       // 首页带分群 token：直接跳到那个群的分群网页（群友只记一个域名）
       const queryToken = String(url.searchParams.get('token') ?? '').trim()
       if (queryToken.length > 0 && resolveGroupPage(queryToken) !== null && queryToken !== getConfig().panelToken) {
-        res.writeHead(302, { location: `/g/${encodeURIComponent(queryToken)}`, 'cache-control': 'no-store' })
+        res.writeHead(302, { location: `${funnelPath}/g/${encodeURIComponent(queryToken)}`, 'cache-control': 'no-store' })
         res.end()
         return
       }
@@ -2876,12 +2898,14 @@ const server = createServer(async (req, res) => {
     // ── 公网地址 ─────────────────────────────────────────────────────────
     if (url.pathname === '/api/public-url') {
       if (typeof body.url === 'string') saveConfigPatch({ publicBaseUrl: body.url.trim().slice(0, 200) })
-      if (body.funnelPort !== undefined) saveConfigPatch({ funnelPort: Math.max(1, Math.min(65535, Number(body.funnelPort) || 8444)) })
+      if (body.funnelPort !== undefined) saveConfigPatch({ funnelPort: Math.max(1, Math.min(65535, Number(body.funnelPort) || 443)) })
+      if (typeof body.funnelPath === 'string') saveConfigPatch({ funnelPath: body.funnelPath.trim().slice(0, 80) })
       if (body.repair === true) await ensureFunnel(getConfig().port)
       json(res, 200, {
         ok: true,
         publicBaseUrl: String(getConfig().publicBaseUrl ?? ''),
-        funnelPort: Math.max(1, Number(getConfig().funnelPort) || 8444),
+        funnelPort: Math.max(1, Number(getConfig().funnelPort) || 443),
+        funnelPath: '/' + String(getConfig().funnelPath ?? '/qqbot').replace(/^\/+|\/+$/g, ''),
         funnelOk: FUNNEL_CHECK_FLAG.lastError.length === 0,
         funnelError: FUNNEL_CHECK_FLAG.lastError,
         state: snapshot(),
@@ -3157,7 +3181,7 @@ button{width:100%;padding:10px;border:0;border-radius:9px;background:var(--accen
 document.getElementById('go').onclick = function () {
   var value = document.getElementById('tk').value.trim();
   if (!value) { document.getElementById('hint').textContent = '先填 token'; return; }
-  location.href = '/?token=' + encodeURIComponent(value);
+  location.href = location.pathname + '?token=' + encodeURIComponent(value);
 };
 </script></body></html>`
 }
@@ -3244,7 +3268,7 @@ void startListening(requestedPort)
  * 公网链接要是固定的，所以每次启动都检查一遍：
  *   1. tailscale 在不在
  *   2. funnel 有没有指向「本端口」
- *   3. 没有就补上（用配置里的 funnelPort，默认 8444）
+ *   3. 没有就补上（固定标准 443 + /qqbot，避免中继拦截非标准端口）
  *
  * 这些操作都是幂等的；失败只记日志，不影响本机使用。
  */
@@ -3264,7 +3288,6 @@ function findTailscaleExe() {
 async function ensureFunnel(port) {
   const config = getConfig()
   if (config.funnelAutoRepair === false) return
-  // 测试/CI 环境跳过（避免调用 tailscale 卡住）
   if (process.env.QQSTARBOT_NO_FUNNEL === '1') {
     FUNNEL_CHECK_FLAG.lastError = ''
     return
@@ -3274,31 +3297,27 @@ async function ensureFunnel(port) {
     FUNNEL_CHECK_FLAG.lastError = '没找到 Tailscale（公网地址不可用，本机仍可正常使用）'
     return
   }
-  const funnelPort = Math.max(1, Number(config.funnelPort) || 8444)
+  const funnelPort = Math.max(1, Number(config.funnelPort) || 443)
+  const funnelPath = ('/' + String(config.funnelPath ?? '/qqbot').replace(/^\/+|\/+$/g, '')).replace(/^\/+/, '/')
   try {
-    const status = await runCommand(exe, ['funnel', 'status'])
-    // 输出里形如：https://xxx.ts.net:8444 (Funnel on)\n|-- / proxy http://127.0.0.1:8899
-    const wantProxy = `127.0.0.1:${port}`
-    const lines = status.split('\n')
-    let currentPort = 0
-    let currentProxy = ''
-    for (let i = 0; i < lines.length; i += 1) {
-      const head = /:(\d+)\s*\(Funnel on\)/.exec(lines[i])
-      if (head !== null) currentPort = Number(head[1])
-      if (lines[i].includes('proxy') && currentPort === funnelPort) {
-        const proxy = /proxy\s+(\S+)/.exec(lines[i])
-        if (proxy !== null) currentProxy = proxy[1]
-      }
-    }
-    if (currentProxy.endsWith(wantProxy)) {
+    const raw = await runCommand(exe, ['funnel', 'status', '--json'])
+    const status = JSON.parse(raw)
+    const vhost = Object.keys(status?.Web ?? {}).find((key) => key.endsWith(`:${funnelPort}`))
+    const handlers = vhost ? status.Web[vhost]?.Handlers ?? {} : {}
+    const handler = handlers[funnelPath] ?? handlers[`${funnelPath}/`]
+    const currentProxy = String(handler?.Proxy ?? '')
+    const wantProxy = `http://127.0.0.1:${port}`
+    const pathOk = handlers['/'] !== undefined || funnelPath === '/'
+    const proxyOk = /^https?:\/\//.test(currentProxy) && new URL(currentProxy).port === String(port)
+    if (pathOk && proxyOk) {
       FUNNEL_CHECK_FLAG.done = true
       FUNNEL_CHECK_FLAG.lastError = ''
-      logger.info(`公网地址正常：funnel ${funnelPort} → ${wantProxy}`)
+      logger.info(`公网地址正常：funnel ${funnelPort}${funnelPath} → ${wantProxy}`)
       return
     }
-    // 需要（重新）设置
-    logger.info(`修正公网地址：funnel ${funnelPort} → ${wantProxy}`)
-    await runCommand(exe, ['funnel', '--bg', `--https=${funnelPort}`, String(port)])
+    // 只加 /qqbot 这一条，根路径保持原样；用 CLI 设置单条路径最稳
+    logger.info(`修正公网地址：funnel ${funnelPort}${funnelPath} → ${wantProxy}`)
+    await runCommand(exe, ['funnel', '--bg', `--https=${funnelPort}`, `--set-path=${funnelPath}`, wantProxy])
     FUNNEL_CHECK_FLAG.done = true
     FUNNEL_CHECK_FLAG.lastError = ''
   } catch (error) {
