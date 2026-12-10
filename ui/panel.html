@@ -39,6 +39,11 @@ th{font-weight:600;color:var(--muted);font-size:12px}
 .check{display:flex;gap:8px;align-items:center;font-size:13px}
 .check input{width:auto}
 .hide{display:none!important}
+section{display:none}
+section.on{display:block}
+button.danger{background:var(--err);color:#fff}
+.field{display:block;font-size:13px}
+.field>input,.field>textarea,.field>select{margin-top:4px}
 </style>
 </head>
 <body>
@@ -52,9 +57,15 @@ th{font-weight:600;color:var(--muted);font-size:12px}
   <div class="tabs" id="tabs">
     <button data-tab="bots" class="on">机器人账号</button>
     <button data-tab="groups">群与项目</button>
+    <button data-tab="join">入群设置</button>
+    <button data-tab="qa">问答库</button>
+    <button data-tab="moderation">违禁词</button>
+    <button data-tab="ann">定时公告</button>
+    <button data-tab="send">发言</button>
     <button data-tab="texts">提示文案</button>
     <button data-tab="records">审核记录</button>
     <button data-tab="logs">运行日志</button>
+    <button data-tab="system">系统</button>
   </div>
 
   <section id="tab-bots" class="on">
@@ -83,6 +94,88 @@ th{font-weight:600;color:var(--muted);font-size:12px}
         <tbody id="groupRows"></tbody>
       </table>
       <div class="muted" id="groupEmpty" style="margin-top:10px">还没有登记任何群。把机器人拉进群后会自动登记，也可以点上面的「手动登记一个群」。</div>
+    </div>
+  </section>
+
+  <section id="tab-join">
+    <div class="card">
+      <h2>入群设置（按群独立）</h2>
+      <div class="muted">每个群可单独设置：入群问答自动通过、QQ 等级自动同意、入群欢迎语，以及本群启用的功能。规则保存后会自动打开对应功能。</div>
+      <div class="row" style="margin-top:10px"><button class="ghost sm" id="reloadJoin">刷新规则</button></div>
+      <div id="joinCards" class="grid" style="margin-top:12px"></div>
+      <div class="muted" id="joinEmpty" style="margin-top:10px">还没有登记任何群。先把机器人拉进群或在「群与项目」里登记。</div>
+    </div>
+  </section>
+
+  <section id="tab-qa">
+    <div class="card">
+      <h2>问答库 <span class="muted" id="qaStat"></span></h2>
+      <div class="muted">群里提问命中问答库时机器人直接用这里的答案回复。关键词用逗号分隔。</div>
+      <div class="split"></div>
+      <label class="field muted">问题<input id="qaQuestion" placeholder="例如：群里能发广告吗"></label>
+      <label class="field muted" style="display:block;margin-top:8px">答案<textarea id="qaAnswer" placeholder="命中后直接回复的内容"></textarea></label>
+      <label class="field muted" style="display:block;margin-top:8px">关键词（逗号分隔，可选）<input id="qaKeywords" placeholder="广告, 群规"></label>
+      <div class="row" style="margin-top:10px"><button class="sm" id="qaAdd">添加问答</button></div>
+      <div class="split"></div>
+      <table>
+        <thead><tr><th>问题</th><th>答案</th><th style="width:140px">关键词</th><th style="width:110px">命中</th><th style="width:130px">操作</th></tr></thead>
+        <tbody id="qaRows"></tbody>
+      </table>
+      <div class="muted" id="qaEmpty" style="margin-top:10px">问答库还是空的。</div>
+    </div>
+  </section>
+
+  <section id="tab-moderation">
+    <div class="card">
+      <h2>违禁词与处罚</h2>
+      <div class="muted">命中违禁词的消息会被撤回：第 1 次警告，累计到「禁言次数」禁言，到「踢出次数」踢出。0 表示不启用该项处罚。</div>
+      <div class="split"></div>
+      <label class="check"><input type="checkbox" id="modEnabled"> 启用违禁词检测</label>
+      <label class="field muted" style="display:block;margin-top:10px">违禁词库（每行一个，也可用逗号分隔）<textarea id="modWords" placeholder="广告&#10;代练&#10;加微信"></textarea></label>
+      <div class="row" style="margin-top:10px">
+        <label class="muted" style="flex:1 1 120px">违规几次后禁言<input id="modMuteAfter" type="number" min="0" max="100" value="2"></label>
+        <label class="muted" style="flex:1 1 120px">违规几次后踢出<input id="modKickAfter" type="number" min="0" max="100" value="3"></label>
+        <label class="muted" style="flex:1 1 120px">禁言分钟数<input id="modMuteMinutes" type="number" min="1" max="43200" value="10"></label>
+      </div>
+      <div class="row" style="margin-top:12px"><button class="sm" id="modSave">保存违禁词设置</button></div>
+    </div>
+  </section>
+
+  <section id="tab-ann">
+    <div class="card">
+      <h2>定时公告</h2>
+      <div class="muted">到点自动在所选群发一条公告。时间按本机时区，每天执行（HH:MM）。</div>
+      <div class="split"></div>
+      <div class="grid">
+        <label class="muted">群<select id="annGroup"></select></label>
+        <label class="muted">时间<input id="annTime" type="time" value="09:00"></label>
+      </div>
+      <label class="field muted" style="display:block;margin-top:8px">公告内容<textarea id="annText" placeholder="要发送的内容"></textarea></label>
+      <div class="row" style="margin-top:10px"><button class="sm" id="annAdd">添加公告</button></div>
+      <div class="split"></div>
+      <table>
+        <thead><tr><th>群</th><th style="width:80px">时间</th><th>内容</th><th style="width:150px">操作</th></tr></thead>
+        <tbody id="annRows"></tbody>
+      </table>
+      <div class="muted" id="annEmpty" style="margin-top:10px">还没有定时公告。</div>
+    </div>
+  </section>
+
+  <section id="tab-send">
+    <div class="card">
+      <h2>发言</h2>
+      <div class="muted">直接以机器人身份在群里发一条文字；也可以输入主题让 DeepSeek 代写后再发送。</div>
+      <div class="split"></div>
+      <label class="muted">群<select id="sendGroup"></select></label>
+      <label class="field muted" style="display:block;margin-top:8px">文字<input id="sendText" placeholder="想让它说什么"></label>
+      <div class="row" style="margin-top:10px"><button class="sm" id="sendBtn">发送</button></div>
+      <div class="split"></div>
+      <div class="row">
+        <input id="genTopic" placeholder="主题，例如：周一上班好困" style="flex:1 1 240px">
+        <button class="ghost sm" id="genBtn">DeepSeek 代写</button>
+        <button class="ghost sm" id="genSendBtn">代写并发送</button>
+      </div>
+      <div class="muted" id="genOut" style="margin-top:10px;white-space:pre-wrap"></div>
     </div>
   </section>
 
@@ -141,6 +234,46 @@ th{font-weight:600;color:var(--muted);font-size:12px}
       <ul class="list" id="logList"></ul>
     </div>
   </section>
+
+  <section id="tab-system">
+    <div class="card">
+      <h2>系统 / 更新</h2>
+      <div class="muted">检查 GitHub 上是否有新版本；后端接口还没做好时这里会静默显示「—」，不会报错。</div>
+      <div class="split"></div>
+      <div class="row" id="updateRow">
+        <span class="badge">当前版本：<span id="curVer">—</span></span>
+        <span class="badge">最新版本：<span id="latestVer">—</span></span>
+        <span class="badge" id="updateBadge">—</span>
+        <button class="ghost sm" id="updateCheckBtn">检查更新</button>
+        <button class="sm" id="updateBtn">立即更新</button>
+      </div>
+      <div class="muted" id="updateNotes" style="margin-top:10px"></div>
+    </div>
+    <div class="card">
+      <h2>OneBot 自动适配（仅应用程序）</h2>
+      <div class="muted">开启后程序会定时检查本机 OneBot：端口掉线或 WebUI 无响应时自动重新启动。当前支持 LuckyLillia（LLBot，默认 WS 3002）与 NapCat（WS 3001）。</div>
+      <div class="split"></div>
+      <div class="row" id="onebotRow">
+        <span class="badge" id="obStatus">状态：读取中…</span>
+        <span class="badge">自动重启次数：<span id="obRestarts">0</span></span>
+        <button class="ghost sm" id="obCheckBtn">立即检查</button>
+        <button class="ghost sm" id="obRestartBtn">手动重启</button>
+      </div>
+      <label class="check" style="margin-top:10px"><input type="checkbox" id="obEnabled"> 启用自动检测与掉线重启</label>
+      <div class="row" style="margin-top:8px">
+        <select id="obKind" class="grow">
+          <option value="llbot">LuckyLillia / LLBot（端口 3002）</option>
+          <option value="napcat">NapCat（端口 3001）</option>
+          <option value="custom">自定义</option>
+        </select>
+        <span class="muted">WS 端口</span>
+        <input id="obPort" type="number" min="1" max="65535" style="max-width:100px">
+      </div>
+      <div class="muted" style="margin-top:8px">启动时会自动检测一次；开启后每 60 秒检测一次，连续重启间隔至少 2 分钟（避免打断扫码）。</div>
+      <div class="row" style="margin-top:8px"><button class="sm" id="obSaveBtn">保存 OneBot 设置</button></div>
+      <div class="muted" id="obNote" style="margin-top:8px"></div>
+    </div>
+  </section>
 </main>
 <div class="toast" id="toast"></div>
 <script>
@@ -183,6 +316,54 @@ function act(fn, okMessage) {
   }).catch(function (error) {
     toast(error.message, false);
   }).then(function () { busy = false; });
+}
+/* ===== 新增功能页的公共辅助（ES5，兼容老 WebView） ===== */
+function allGroups() {
+  var out = [];
+  (state && state.accounts ? state.accounts : []).forEach(function (account) {
+    (account.groups || []).forEach(function (group) {
+      out.push({ account: account, group: group, key: group.groupKey || (account.id + ':' + group.groupOpenid) });
+    });
+  });
+  return out;
+}
+function groupLabel(item) {
+  return (item.group.name || '（未命名）') + ' · ' + (item.account.name || item.account.id);
+}
+function groupOptions(select, placeholder) {
+  if (!select) return;
+  var items = allGroups();
+  var keep = select.value;
+  var html = '<option value="">' + esc(placeholder || '选择群…') + '</option>';
+  html += items.map(function (item) {
+    return '<option value="' + esc(item.key) + '">' + esc(groupLabel(item)) + '</option>';
+  }).join('');
+  // 选项字符串里带 | 分隔符：用冒号 key 不便拆分，附加 data 索引映射
+  select.innerHTML = html;
+  window.__groupOptions = items;
+  if (keep) select.value = keep;
+  if (!select.value && items.length) select.value = items[0].key;
+}
+function splitKey(key) {
+  var parts = String(key || '').split(':');
+  if (parts.length < 2) {
+    parts = String(key || '').split('|');
+  }
+  return { accountId: parts[0] || '', groupOpenid: parts.slice(1).join(':') };
+}
+function qaEntries() {
+  if (!state) return [];
+  if (Array.isArray(state.qa)) return state.qa;
+  if (state.qa && Array.isArray(state.qa.entries)) return state.qa.entries;
+  return [];
+}
+function featureState(item) {
+  var f = item.group.features || {};
+  if (state && state.groupFeatures && state.groupFeatures[item.key]) {
+    var g = state.groupFeatures[item.key];
+    Object.keys(g).forEach(function (k) { f[k] = g[k]; });
+  }
+  return f;
 }
 function statusBadge(status) {
   var map = { connected: ['ok', '已连接'], connecting: ['warn', '连接中'], error: ['err', '连接失败'], stopped: ['', '未连接'] };
@@ -294,10 +475,138 @@ function renderLogs() {
       + (item.accountName ? ' <span class="muted">· ' + esc(item.accountName) + '</span>' : '') + '</li>';
   }).join('');
 }
+var FEATURES = [
+  ['qa', '问答库'], ['welcome', '入群欢迎'], ['autoTalk', '自主发言'], ['joinStar', 'Star 审核'],
+  ['joinAnswer', '问答自动通过'], ['joinLevel', '等级自动同意'], ['moderation', '违禁词'], ['announce', '定时公告']
+];
+function renderJoin() {
+  if (!state) return;
+  var items = allGroups();
+  var rules = state.joinAnswers || {};
+  var levels = state.joinLevelRules || {};
+  var welcomes = state.groupWelcomes || {};
+  // 兼容后端 GET /api/group-rule 返回的 rules
+  if (window.__groupRules) {
+    Object.keys(window.__groupRules).forEach(function (k) {
+      var r = window.__groupRules[k] || {};
+      if (r.joinAnswer) rules[k] = r.joinAnswer;
+      if (r.joinLevel) levels[k] = r.joinLevel;
+      if (r.welcome) welcomes[k] = r.welcome;
+    });
+  }
+  var html = items.map(function (item) {
+    var key = item.key;
+    var p = splitKey(key);
+    var ja = rules[key] || item.group.joinAnswer || {};
+    var jl = levels[key] || item.group.joinLevel || {};
+    var w = welcomes[key] || item.group.welcome || {};
+    var f = featureState(item);
+    var checks = FEATURES.map(function (pair) {
+      return '<label class="check" style="flex:1 1 130px"><input type="checkbox" data-feature="' + esc(key) + '|' + pair[0] + '"' + (f[pair[0]] ? ' checked' : '') + '> ' + pair[1] + '</label>';
+    }).join('');
+    return '<div class="card" style="margin:0">'
+      + '<h3>' + esc(groupLabel(item)) + '</h3>'
+      + '<div class="muted mono">' + esc(p.accountId) + ' / ' + esc(p.groupOpenid) + '</div>'
+      + '<div class="split"></div>'
+      + '<label class="check"><input type="checkbox" data-ja-en="' + esc(key) + '"' + (ja.enabled ? ' checked' : '') + '> 入群问答自动通过</label>'
+      + '<label class="field muted" style="display:block;margin-top:6px">问题<input data-ja-q="' + esc(key) + '" value="' + esc(ja.question || '') + '" placeholder="入群暗号是什么"></label>'
+      + '<label class="field muted" style="display:block;margin-top:6px">正确答案<input data-ja-a="' + esc(key) + '" value="' + esc(ja.answer || '') + '" placeholder="正确答案"></label>'
+      + '<div class="row" style="margin-top:8px"><button class="ghost sm" data-save-ja="' + esc(key) + '">保存问答规则</button></div>'
+      + '<div class="split"></div>'
+      + '<label class="check"><input type="checkbox" data-jl-en="' + esc(key) + '"' + (jl.enabled ? ' checked' : '') + '> QQ 等级自动同意</label>'
+      + '<label class="muted" style="display:block;margin-top:6px">等级阈值（≥）<input data-jl-level="' + esc(key) + '" type="number" min="1" max="300" value="' + esc(jl.minLevel || 30) + '"></label>'
+      + '<div class="row" style="margin-top:8px"><button class="ghost sm" data-save-jl="' + esc(key) + '">保存等级规则</button></div>'
+      + '<div class="split"></div>'
+      + '<label class="check"><input type="checkbox" data-w-en="' + esc(key) + '"' + (w.enabled ? ' checked' : '') + '> 入群欢迎</label>'
+      + '<label class="field muted" style="display:block;margin-top:6px">欢迎语<textarea data-w-text="' + esc(key) + '" placeholder="欢迎 {user} 入群">' + esc(w.text || '') + '</textarea></label>'
+      + '<div class="row" style="margin-top:8px"><button class="ghost sm" data-save-w="' + esc(key) + '">保存欢迎语</button></div>'
+      + '<div class="split"></div>'
+      + '<div class="muted" style="margin-bottom:6px">本群功能开关</div>'
+      + '<div class="row">' + checks + '</div>'
+      + '<div class="row" style="margin-top:8px"><button class="sm" data-save-features="' + esc(key) + '">保存功能开关</button></div>'
+      + '</div>';
+  }).join('');
+  $('joinCards').innerHTML = html;
+  $('joinEmpty').style.display = items.length ? 'none' : 'block';
+}
+function renderQa() {
+  if (!state) return;
+  var entries = qaEntries();
+  var stats = state.qa && state.qa.stats ? state.qa.stats : null;
+  $('qaStat').textContent = stats ? ('共 ' + stats.count + ' 条 · 命中 ' + stats.hits + ' 次') : ('共 ' + entries.length + ' 条');
+  $('qaRows').innerHTML = entries.map(function (e) {
+    var kw = (e.keywords || []).join(', ');
+    return '<tr>'
+      + '<td>' + esc(e.question) + '</td>'
+      + '<td>' + esc(e.answer) + '</td>'
+      + '<td class="muted">' + esc(kw) + '</td>'
+      + '<td>' + esc(e.hits || 0) + '</td>'
+      + '<td><button class="ghost sm" data-qa-toggle="' + esc(e.id) + '">' + (e.enabled === false ? '启用' : '停用') + '</button> '
+      + '<button class="danger sm" data-qa-remove="' + esc(e.id) + '">删除</button></td>'
+      + '</tr>';
+  }).join('');
+  $('qaEmpty').style.display = entries.length ? 'none' : 'block';
+}
+function renderModeration() {
+  if (!state) return;
+  var m = state.moderation || {};
+  if (document.activeElement !== $('modWords')) $('modWords').value = (m.words || []).join('\n');
+  $('modEnabled').checked = m.enabled === true;
+  $('modMuteAfter').value = m.muteAfter == null ? 2 : m.muteAfter;
+  $('modKickAfter').value = m.kickAfter == null ? 3 : m.kickAfter;
+  $('modMuteMinutes').value = m.muteMinutes || 10;
+}
+function renderAnnouncements() {
+  if (!state) return;
+  groupOptions($('annGroup'), '选择群…');
+  var items = allGroups();
+  var list = state.announcements || [];
+  if (window.__announcements) list = window.__announcements;
+  $('annRows').innerHTML = list.map(function (a) {
+    var groupName = a.groupOpenid || '';
+    for (var i = 0; i < items.length; i++) {
+      if (items[i].group.groupOpenid === a.groupOpenid && items[i].account.id === a.accountId) {
+        groupName = groupLabel(items[i]); break;
+      }
+    }
+    return '<tr>'
+      + '<td>' + esc(groupName) + '</td>'
+      + '<td>' + esc(a.time) + '</td>'
+      + '<td>' + esc(a.text) + '</td>'
+      + '<td><button class="ghost sm" data-ann-send="' + esc(a.id) + '">立即发</button> '
+      + '<button class="danger sm" data-ann-remove="' + esc(a.id) + '">删除</button></td>'
+      + '</tr>';
+  }).join('');
+  $('annEmpty').style.display = list.length ? 'none' : 'block';
+}
+function renderSend() {
+  if (!state) return;
+  groupOptions($('sendGroup'), '选择群…');
+}
+function renderSystem() {
+  if (!state) return;
+  $('curVer').textContent = state.version || '—';
+  var ob = state.onebot || {};
+  var enabled = ob.config && ob.config.enabled === true;
+  var running = ob.running === true;
+  $('obStatus').textContent = '状态：' + (enabled ? (running ? '在线' : '离线（自动重启中）') : '未开启');
+  $('obStatus').className = 'badge ' + (running ? 'ok' : (enabled ? 'warn' : ''));
+  $('obRestarts').textContent = String(ob.restarts || 0);
+  $('obNote').textContent = ob.note || ob.lastError || '';
+  if (document.activeElement !== $('obEnabled')) $('obEnabled').checked = enabled;
+  if (document.activeElement !== $('obKind')) $('obKind').value = (ob.config && ob.config.kind) || 'llbot';
+  if (document.activeElement !== $('obPort')) $('obPort').value = String((ob.config && ob.config.wsPort) || 3002);
+}
 function render() {
   renderStats();
   renderBots();
   renderGroups();
+  renderJoin();
+  renderQa();
+  renderModeration();
+  renderAnnouncements();
+  renderSend();
+  renderSystem();
   renderTexts();
   renderHistory();
   renderLogs();
@@ -396,6 +705,228 @@ $('testBtn').onclick = function () {
 };
 $('clearHistory').onclick = function () { act(function () { return api('/api/clear-history', {}); }, '已清空记录'); };
 $('clearLog').onclick = function () { act(function () { return api('/api/clear-log', {}); }, '已清空日志'); };
+
+/* ===== 新增功能页事件 ===== */
+function queryOne(selector) { return document.querySelector(selector); }
+function val(selector) { var el = queryOne(selector); return el ? el.value : ''; }
+function checked(selector) { var el = queryOne(selector); return el ? el.checked : false; }
+function selectedGroup(selectId) {
+  var key = $(selectId).value;
+  if (!key) return null;
+  var item = null;
+  (window.__groupOptions || []).forEach(function (g) { if (g.key === key) item = g; });
+  if (item) return item;
+  var p = splitKey(key);
+  return { key: key, account: { id: p.accountId }, group: { groupOpenid: p.groupOpenid } };
+}
+
+// 入群设置：用事件委托捕获所有 data-* 按钮（老 WebView 用 closest 兼容现有写法）
+document.addEventListener('click', function (event) {
+  var button = event.target.closest ? event.target.closest('button') : null;
+  if (!button) return;
+
+  if (button.dataset.saveJa) {
+    var key = button.dataset.saveJa;
+    var p = splitKey(key);
+    act(function () {
+      return api('/api/group-rule', {
+        action: 'save', accountId: p.accountId, groupOpenid: p.groupOpenid,
+        enabled: checked('[data-ja-en="' + key + '"]'),
+        question: val('[data-ja-q="' + key + '"]'),
+        answer: val('[data-ja-a="' + key + '"]'),
+        joinAnswer: {
+          enabled: checked('[data-ja-en="' + key + '"]'),
+          question: val('[data-ja-q="' + key + '"]'),
+          answer: val('[data-ja-a="' + key + '"]')
+        }
+      });
+    }, '入群问答规则已保存');
+    return;
+  }
+  if (button.dataset.saveJl) {
+    var key2 = button.dataset.saveJl;
+    var p2 = splitKey(key2);
+    var lvl = Number(val('[data-jl-level="' + key2 + '"]')) || 30;
+    act(function () {
+      return api('/api/group-rule', {
+        action: 'level', accountId: p2.accountId, groupOpenid: p2.groupOpenid, minLevel: lvl,
+        enabled: checked('[data-jl-en="' + key2 + '"]'),
+        joinLevel: { enabled: checked('[data-jl-en="' + key2 + '"]'), minLevel: lvl }
+      });
+    }, '等级规则已保存');
+    return;
+  }
+  if (button.dataset.saveW) {
+    var key3 = button.dataset.saveW;
+    var p3 = splitKey(key3);
+    act(function () {
+      return api('/api/group-rule', {
+        action: 'welcome', accountId: p3.accountId, groupOpenid: p3.groupOpenid,
+        enabled: checked('[data-w-en="' + key3 + '"]'),
+        text: val('[data-w-text="' + key3 + '"]'),
+        welcome: { enabled: checked('[data-w-en="' + key3 + '"]'), text: val('[data-w-text="' + key3 + '"]') }
+      });
+    }, '欢迎语已保存');
+    return;
+  }
+  if (button.dataset.saveFeatures) {
+    var key4 = button.dataset.saveFeatures;
+    var p4 = splitKey(key4);
+    var features = {};
+    FEATURES.forEach(function (pair) {
+      features[pair[0]] = checked('[data-feature="' + key4 + '|' + pair[0] + '"]');
+    });
+    var body = {
+      action: 'save', accountId: p4.accountId, groupOpenid: p4.groupOpenid,
+      features: features, enabled: []
+    };
+    Object.keys(features).forEach(function (k) { body[k] = features[k]; if (features[k]) body.enabled.push(k); });
+    act(function () { return api('/api/group-features', body); }, '功能开关已保存');
+    return;
+  }
+  if (button.dataset.qaToggle) {
+    var id = button.dataset.qaToggle;
+    var entry = null;
+    qaEntries().forEach(function (e) { if (String(e.id) === id) entry = e; });
+    act(function () {
+      return api('/api/qa', { action: 'toggle', id: id, enabled: !(entry && entry.enabled !== false) });
+    }, '已切换');
+    return;
+  }
+  if (button.dataset.qaRemove) {
+    if (!confirm('删除这条问答？')) return;
+    var rid = button.dataset.qaRemove;
+    act(function () { return api('/api/qa', { action: 'remove', id: rid }); }, '已删除');
+    return;
+  }
+  if (button.dataset.annSend) {
+    var sid = button.dataset.annSend;
+    act(function () { return api('/api/announcements', { action: 'send', id: sid }); }, '已立即发送');
+    return;
+  }
+  if (button.dataset.annRemove) {
+    if (!confirm('删除这条公告？')) return;
+    var aid = button.dataset.annRemove;
+    act(function () { return api('/api/announcements', { action: 'remove', id: aid }); }, '已删除');
+    return;
+  }
+});
+
+$('reloadJoin').onclick = function () {
+  // 从专门的端点刷新规则（若后端已实现），失败则只用 state 内数据
+  api('/api/group-rule', { action: 'list' }).then(function (data) {
+    if (data && data.rules) window.__groupRules = data.rules;
+    renderJoin();
+    toast('已刷新', true);
+  }).catch(function () {
+    api('/api/state').then(function (data) { state = data; renderJoin(); toast('已刷新', true); }).catch(function (e) { toast(e.message, false); });
+  });
+};
+$('qaAdd').onclick = function () {
+  var q = $('qaQuestion').value.trim();
+  var a = $('qaAnswer').value.trim();
+  if (!q || !a) { toast('问题和答案都要填', false); return; }
+  act(function () {
+    return api('/api/qa', { action: 'add', question: q, answer: a, keywords: $('qaKeywords').value.trim() });
+  }, '已添加');
+  $('qaQuestion').value = ''; $('qaAnswer').value = ''; $('qaKeywords').value = '';
+};
+$('modSave').onclick = function () {
+  var words = $('modWords').value.split(/[\n,，、]+/);
+  words = words.map(function (w) { return w.replace(/^\s+|\s+$/g, ''); }).filter(function (w) { return !!w; });
+  act(function () {
+    return api('/api/moderation', {
+      action: 'save', enabled: $('modEnabled').checked, words: words,
+      muteAfter: Number($('modMuteAfter').value) || 0,
+      kickAfter: Number($('modKickAfter').value) || 0,
+      muteMinutes: Number($('modMuteMinutes').value) || 10
+    });
+  }, '违禁词设置已保存');
+};
+$('annAdd').onclick = function () {
+  var item = selectedGroup('annGroup');
+  var text = $('annText').value.trim();
+  if (!item) { toast('先选一个群', false); return; }
+  if (!text) { toast('公告内容不能为空', false); return; }
+  act(function () {
+    return api('/api/announcements', {
+      action: 'add', accountId: item.account.id, groupOpenid: item.group.groupOpenid,
+      time: $('annTime').value, text: text
+    });
+  }, '已添加');
+  $('annText').value = '';
+};
+$('sendBtn').onclick = function () {
+  var item = selectedGroup('sendGroup');
+  var text = $('sendText').value.trim();
+  if (!item) { toast('先选一个群', false); return; }
+  if (!text) { toast('文字不能为空', false); return; }
+  act(function () {
+    return api('/api/send', { accountId: item.account.id, groupOpenid: item.group.groupOpenid, text: text });
+  }, '已发送');
+  $('sendText').value = '';
+};
+$('genBtn').onclick = function () {
+  var item = selectedGroup('sendGroup');
+  if (!item) { toast('先选一个群', false); return; }
+  var topic = $('genTopic').value.trim();
+  $('genOut').textContent = '生成中…';
+  api('/api/generate', { topic: topic, accountId: item.account.id, groupOpenid: item.group.groupOpenid })
+    .then(function (data) {
+      var text = data.text || (data.result && data.result.text) || '';
+      $('genOut').textContent = text;
+      if (text) $('sendText').value = text;
+    }).catch(function (e) { $('genOut').textContent = e.message; });
+};
+$('genSendBtn').onclick = function () {
+  var item = selectedGroup('sendGroup');
+  if (!item) { toast('先选一个群', false); return; }
+  var topic = $('genTopic').value.trim();
+  $('genOut').textContent = '生成中…';
+  api('/api/generate', { topic: topic, accountId: item.account.id, groupOpenid: item.group.groupOpenid })
+    .then(function (data) {
+      var text = data.text || (data.result && data.result.text) || '';
+      if (!text) { $('genOut').textContent = '没有生成内容'; return; }
+      $('genOut').textContent = text;
+      return api('/api/send', { accountId: item.account.id, groupOpenid: item.group.groupOpenid, text: text })
+        .then(function () { toast('已代写并发送', true); });
+    }).catch(function (e) { $('genOut').textContent = e.message; });
+};
+$('updateCheckBtn').onclick = function () {
+  api('/api/update', { action: 'check' }).then(function (data) {
+    var r = data.result || data.update || data;
+    $('latestVer').textContent = r.latest || '—';
+    $('updateBadge').textContent = r.hasUpdate ? '有新版本' : '已是最新';
+    $('updateNotes').textContent = r.notes || r.url || '';
+  }).catch(function () {
+    $('latestVer').textContent = '—';
+    $('updateBadge').textContent = '接口未就绪';
+  });
+};
+$('updateBtn').onclick = function () {
+  api('/api/update', { action: 'update' }).then(function (data) {
+    var r = data.result || data.update || data;
+    toast(r.message || r.notes || '已触发更新', true);
+  }).catch(function () { /* 404 或未实现：静默 */ });
+};
+function refreshOnebot(action) {
+  api('/api/onebot', action || { action: 'status' }).then(function (data) {
+    if (data && data.state) { state = data.state; render(); }
+    var ob = data.onebot || {};
+    $('obNote').textContent = ob.note || ob.lastError || '';
+    toast(ob.note || 'OneBot 状态已刷新', true);
+  }).catch(function (e) { toast(e.message, false); });
+}
+$('obCheckBtn').onclick = function () { refreshOnebot({ action: 'check' }); };
+$('obRestartBtn').onclick = function () { refreshOnebot({ action: 'restart' }); };
+$('obSaveBtn').onclick = function () {
+  refreshOnebot({
+    action: 'save',
+    enabled: $('obEnabled').checked,
+    kind: $('obKind').value,
+    wsPort: Number($('obPort').value) || 3002,
+  });
+};
 
 api('/api/state').then(function (data) { state = data; render(); }).catch(function (error) {
   toast('读取状态失败：' + error.message, false);
