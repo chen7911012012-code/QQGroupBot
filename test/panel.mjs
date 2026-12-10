@@ -53,7 +53,7 @@ const document = {
   },
   addEventListener() {},
   querySelector(selector) {
-    const match = /data-(cred|repo|toggle)="([^"]+)"\]/.exec(selector)
+    const match = /data-(cred|repo|toggle|ja-en|ja-q|ja-a|jl-en|jl-level|w-en|w-text|feature)="([^"]+)"\]/.exec(selector)
     if (match !== null) {
       const id = `${match[1]}:${match[2]}`
       if (!elements.has(id)) elements.set(id, makeElement(id))
@@ -107,6 +107,13 @@ const seed = {
   ],
   stats: { checked: 4, approved: 2, declined: 1, skipped: 0 },
   github: { remaining: 57, lastError: '' },
+  qa: [{ id: 'q1', question: '群规是什么', answer: '不许发广告', keywords: ['广告', '群规'], enabled: true, hits: 3 }],
+  joinAnswers: { 'bot1:GROUP-A': { enabled: true, question: '暗号', answer: '芝麻开门' } },
+  joinLevelRules: { 'bot1:GROUP-A': { enabled: false, minLevel: 30 } },
+  groupWelcomes: { 'bot1:GROUP-A': { enabled: true, text: '欢迎新人' } },
+  groupFeatures: { 'bot1:GROUP-A': { qa: true, welcome: true, autoTalk: false, joinStar: true, joinAnswer: true, joinLevel: false, moderation: false, announce: false } },
+  moderation: { enabled: true, words: ['广告', '代练'], muteAfter: 2, kickAfter: 3, muteMinutes: 10 },
+  announcements: [{ id: 'a1', accountId: 'bot1', groupOpenid: 'GROUP-A', time: '09:00', text: '早上好', enabled: true }],
 }
 
 let timerId = 0
@@ -150,7 +157,11 @@ try {
   check('render() 不报错', false, error.message)
 }
 
-const read = (id) => (elements.get(id)?.innerHTML ?? elements.get(id)?.textContent ?? '')
+const read = (id) => {
+  const el = elements.get(id)
+  if (!el) return ''
+  return el.innerHTML || el.textContent || ''
+}
 check('顶部统计渲染出在线账号', read('statRow').includes('在线账号'), read('statRow').slice(0, 120))
 check('两个账号卡片都渲染', read('botCards').includes('机器人 1') && read('botCards').includes('机器人 2'))
 check('账号卡片显示连接状态', read('botCards').includes('已连接') || read('botCards').includes('connected'))
@@ -164,6 +175,19 @@ check('记录里显示已自动同意标签', read('historyList').includes('已�
 check('记录里显示无此用户标签', read('historyList').includes('GitHub 无此用户'))
 check('日志渲染两条', (read('logList').match(/<li>/g) ?? []).length === 2)
 check('日志里 warn 用告警色', read('logList').includes('--warn'))
+
+// 新增页面
+check('入群设置：三群都渲染出卡片', (read('joinCards').match(/<h3>/g) ?? []).length === 3, String((read('joinCards').match(/<h3>/g) ?? []).length))
+check('入群设置：显示问答规则答案', read('joinCards').includes('芝麻开门'))
+check('入群设置：功能开关齐全', read('joinCards').includes('data-feature="bot1:GROUP-A|announce"'))
+check('问答库：渲染条目及命中数', read('qaRows').includes('不许发广告') && read('qaRows').includes('>3<'))
+check('问答库：统计条数', read('qaStat').includes('共 1 条'))
+check('违禁词：词库回填', elements.get('modWords')?.value === '广告\n代练', elements.get('modWords')?.value)
+check('违禁词：开关/次数回填', elements.get('modEnabled')?.checked === true && elements.get('modKickAfter')?.value === 3)
+check('公告：列表渲染', read('annRows').includes('早上好'))
+check('公告：群下拉.renderOptions', read('annGroup').includes('A 群'))
+check('发言：群下拉渲染', read('sendGroup').includes('B 群'))
+check('系统：当前版本回填', read('curVer').includes('1.0.0'))
 
 console.log(failures === 0 ? '\n全部通过' : `\n${failures} 项失败`)
 process.exit(failures === 0 ? 0 : 1)
