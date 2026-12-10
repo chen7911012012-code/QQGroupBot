@@ -1,4 +1,4 @@
-﻿// QQ Star Bot launcher (C# 5 only: no interpolation, no ?., no nameof, no out var)
+﻿// QQ群管机器人 launcher (C# 5 only: no interpolation, no ?., no nameof, no out var)
 using System;
 using System.Diagnostics;
 using System.Drawing;
@@ -188,7 +188,11 @@ namespace QQStarBotLauncher
             worker.Start();
 
             _form = new StatusForm();
-            _form.SetStatus(0, "正在启动 QQ Star Bot...");
+            _form.SetStatus(0, "正在启动 QQ群管机器人...");
+            // 启动时后台检查 GitHub 更新（不阻断启动）
+            Thread updateThread = new Thread(CheckUpdateOnStart);
+            updateThread.IsBackground = true;
+            updateThread.Start();
             Application.Run(_form);
 
             _stopping = true;
@@ -268,7 +272,7 @@ namespace QQStarBotLauncher
 
                 _node = p;
                 Log("node started pid=" + p.Id.ToString());
-                SetStatus(1, "QQ Star Bot 正在运行（端口 " + _port.ToString() + "）");
+                SetStatus(1, "QQ群管机器人 正在运行（端口 " + _port.ToString() + "）");
                 StartBrowserLater();
 
                 DateTime startedAt = DateTime.Now;
@@ -289,7 +293,7 @@ namespace QQStarBotLauncher
                 _restarts++;
                 if (_restarts > 20)
                 {
-                    Fail("QQ Star Bot 连续启动失败 20 次，已放弃。请查看 logs\\app.log。");
+                    Fail("QQ群管机器人 连续启动失败 20 次，已放弃。请查看 logs\\app.log。");
                     return;
                 }
                 SetStatus(0, "进程退出，3 秒后重启（第 " + _restarts.ToString() + " 次）");
@@ -332,6 +336,27 @@ namespace QQStarBotLauncher
             t.Start();
         }
 
+        private static string FindEdge()
+        {
+            string[] candidates = new string[] {
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Microsoft\\Edge\\Application\\msedge.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Microsoft\\Edge\\Application\\msedge.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Microsoft\\EdgeWebView\\Application\\msedgewebview2.exe")
+            };
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                try { if (File.Exists(candidates[i])) return candidates[i]; }
+                catch (Exception) { }
+            }
+            return "";
+        }
+
+        // 用 Edge 的 --app 模式打开：无地址栏、无标签页，看起来就是程序自己的窗口，不会跳到浏览器
+        internal static void OpenPanelWindow()
+        {
+            OpenBrowser();
+        }
+
         private static void OpenBrowser()
         {
             if (string.Equals(Environment.GetEnvironmentVariable("QQSTARBOT_NO_BROWSER"), "1", StringComparison.Ordinal))
@@ -342,12 +367,26 @@ namespace QQStarBotLauncher
             string url = PanelUrl();
             try
             {
-                Process.Start(url);
-                Log("browser opened " + url);
+                string edge = FindEdge();
+                if (edge.Length > 0)
+                {
+                    ProcessStartInfo psi = new ProcessStartInfo();
+                    psi.FileName = edge;
+                    psi.Arguments = "--app=" + "\"" + url + "\" --window-size=1180,860 --disable-features=Translate";
+                    psi.UseShellExecute = false;
+                    Process.Start(psi);
+                    Log("app window opened: " + url);
+                }
+                else
+                {
+                    Process.Start(url);
+                    Log("browser opened " + url);
+                }
             }
             catch (Exception ex)
             {
-                Log("browser open failed: " + ex.Message);
+                try { Process.Start(url); Log("browser fallback: " + ex.Message); }
+                catch (Exception) { }
             }
         }
 
@@ -403,7 +442,7 @@ namespace QQStarBotLauncher
             }
             try
             {
-                MessageBox.Show(message, "QQ Star Bot", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(message, "QQ群管机器人", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             catch (Exception)
             {
@@ -533,17 +572,134 @@ namespace QQStarBotLauncher
             if (token.Length > 0) url += "?token=" + System.Uri.EscapeDataString(token);
             return url;
         }
+
+        // ── 更新检测 ──────────────────────────────────────────────────
+        // 调用随程序分发的 node 工具，输出单行 JSON；这里用正则取需要的字段。
+        internal static string RunNodeTool(string action, int timeoutMs)
+        {
+            try
+            {
+                string node = Path.Combine(_baseDir, "node", "node.exe");
+                string script = Path.Combine(_baseDir, "app", "tools", "update-check.mjs");
+                if (!File.Exists(node) || !File.Exists(script)) return "";
+                ProcessStartInfo psi = new ProcessStartInfo();
+                psi.FileName = node;
+                psi.Arguments = "\"" + script + "\" " + action;
+                psi.WorkingDirectory = Path.Combine(_baseDir, "app");
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                Process p = Process.Start(psi);
+                string output = p.StandardOutput.ReadToEnd();
+                p.WaitForExit(timeoutMs);
+                return output == null ? "" : output.Trim();
+            }
+            catch (Exception ex)
+            {
+                Log("update tool error: " + ex.Message);
+                return "";
+            }
+        }
+
+        internal static string JsonField(string json, string name)
+        {
+            if (string.IsNullOrEmpty(json)) return "";
+            Match m = Regex.Match(json, "\"" + Regex.Escape(name) + "\"\\s*:\\s*\"([^\"]*)\"");
+            return m.Success ? m.Groups[1].Value : "";
+        }
+
+        internal static bool JsonBool(string json, string name)
+        {
+            if (string.IsNullOrEmpty(json)) return false;
+            return Regex.IsMatch(json, "\"" + Regex.Escape(name) + "\"\\s*:\\s*true");
+        }
+
+        private static void CheckUpdateOnStart()
+        {
+            try
+            {
+                string json = RunNodeTool("refresh", 180000);
+                bool has = JsonBool(json, "hasUpdate");
+                string latest = JsonField(json, "latest");
+                string error = JsonField(json, "error");
+                if (_form != null)
+                {
+                    if (has)
+                    {
+                        _form.SetUpdateText("发现新版本 " + latest + "，已下载更新包");
+                        _form.SetStatus(1, "发现新版本 " + latest + "，点击「更新」安装");
+                    }
+                    else if (error.Length == 0)
+                    {
+                        _form.SetUpdateText("已是最新版本");
+                    }
+                    else
+                    {
+                        _form.SetUpdateText("更新检测失败：" + error);
+                    }
+                }
+                Log("update check: hasUpdate=" + has.ToString() + " latest=" + latest + " error=" + error);
+            }
+            catch (Exception ex)
+            {
+                Log("update check exception: " + ex.Message);
+            }
+        }
+
+        internal static void ApplyUpdate()
+        {
+            string json = RunNodeTool("apply", 180000);
+            string error = JsonField(json, "error");
+            bool ok = JsonBool(json, "ok");
+            if (ok)
+            {
+                if (_form != null) _form.SetUpdateText("更新已安装，正在重启…");
+                // 安装器已在后台覆盖；重启程序
+                Thread t = new Thread(delegate()
+                {
+                    Thread.Sleep(2500);
+                    try
+                    {
+                        ProcessStartInfo psi = new ProcessStartInfo();
+                        psi.FileName = Path.Combine(_baseDir, "launcher.exe");
+                        psi.WorkingDirectory = _baseDir;
+                        Process.Start(psi);
+                    }
+                    catch (Exception) { }
+                    Environment.Exit(0);
+                });
+                t.IsBackground = true;
+                t.Start();
+            }
+            else
+            {
+                MessageBox.Show("更新失败：" + (error.Length > 0 ? error : "未知错误"), "QQ群管机器人",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
     }
 
     internal sealed class StatusForm : Form
     {
         private Label _status;
         private Label _detail;
+        private Label _update;
+
+        public void SetUpdateText(string text)
+        {
+            if (this.InvokeRequired)
+            {
+                this.BeginInvoke(new Action<string>(this.SetUpdateText), new object[] { text });
+                return;
+            }
+            _update.Text = text;
+        }
 
         public StatusForm()
         {
-            this.Text = "QQ Star Bot";
-            this.ClientSize = new Size(440, 180);
+            this.Text = "QQ群管机器人";
+            this.ClientSize = new Size(440, 240);
             this.FormBorderStyle = FormBorderStyle.FixedSingle;
             this.MaximizeBox = false;
             this.MinimizeBox = true;
@@ -558,7 +714,7 @@ namespace QQStarBotLauncher
             this.FormClosing += OnFormClosing;
 
             Label title = new Label();
-            title.Text = "QQ Star Bot";
+            title.Text = "QQ群管机器人";
             title.Font = new Font(this.Font.FontFamily, 14F, FontStyle.Bold);
             title.Location = new Point(18, 16);
             title.Size = new Size(380, 30);
@@ -577,27 +733,36 @@ namespace QQStarBotLauncher
             _detail.Size = new Size(400, 22);
             this.Controls.Add(_detail);
 
+            _update = new Label();
+            _update.Text = "正在检查更新…";
+            _update.ForeColor = Color.DimGray;
+            _update.Location = new Point(18, 110);
+            _update.Size = new Size(400, 22);
+            this.Controls.Add(_update);
+
             Button open = new Button();
             open.Text = "打开界面";
-            open.Location = new Point(196, 124);
+            open.Location = new Point(90, 180);
             open.Size = new Size(100, 30);
             open.Click += delegate(object s, EventArgs e)
             {
-                try
-                {
-                    Process.Start(Program.PanelUrl());
-                }
-                catch (Exception ex)
-                {
-                    MessageBox.Show("打开浏览器失败：" + ex.Message, "QQ Star Bot",
-                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                }
+                Program.OpenPanelWindow();
             };
             this.Controls.Add(open);
 
+            Button updateBtn = new Button();
+            updateBtn.Text = "立即更新";
+            updateBtn.Location = new Point(196, 180);
+            updateBtn.Size = new Size(100, 30);
+            updateBtn.Click += delegate(object s, EventArgs e)
+            {
+                Program.ApplyUpdate();
+            };
+            this.Controls.Add(updateBtn);
+
             Button quit = new Button();
             quit.Text = "退出";
-            quit.Location = new Point(308, 124);
+            quit.Location = new Point(308, 180);
             quit.Size = new Size(100, 30);
             quit.Click += delegate(object s, EventArgs e)
             {
