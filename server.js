@@ -223,7 +223,16 @@ function logEntry(entry) {
 }
 async function safeSend(bot, groupOpenid, text, kind) {
   try {
-    await bot.sendGroupText(groupOpenid, text)
+    const result = await bot.sendGroupText(groupOpenid, text)
+    // 记住最近一条自己发的消息 id：引用撤回失败时可以用它当兜底
+    const messageId = String(result?.id ?? '')
+    if (messageId.length > 0) {
+      const key = groupKey(bot.id, groupOpenid)
+      state.lastSentMessageId[key] = messageId
+      if (Object.keys(state.lastSentMessageId).length > 500) {
+        state.lastSentMessageId = Object.fromEntries(Object.entries(state.lastSentMessageId).slice(-500))
+      }
+    }
     logEntry({ accountId: bot.id, accountName: bot.name, groupOpenid, text, level: 'info', kind })
     return true
   } catch (error) {
@@ -266,6 +275,87 @@ async function handleMemberAdd({ accountId, data }) {
   persist()
   broadcast()
 }
+// ── 违禁词自动撤回 ─────────────────────────────────────────────────────
+/**
+ * 命中违禁词就撤回，并按次数累积处罚（禁言 / 踢出）。
+ * 返回 true 表示这条消息已被处理（调用方不再往下走）。
+ * 撤回失败时把原因写进日志，不抛错、不影响bot运行。
+ */
+async function applyModeration({ accountId, bot, groupOpenid, data, messageId, text, author }) {
+  const moderation = state.moderation
+  if (moderation === null || typeof moderation !== 'object') return false
+  if (moderation.enabled !== true) return false
+  if (!isFeatureOn(accountId, groupOpenid, 'moderation')) return false
+  if (text.length === 0) return false
+  const groups = Array.isArray(moderation.groups) ? moderation.groups : []
+  if (groups.length > 0 && !groups.includes(groupOpenid)) return false
+  const words = Array.isArray(moderation.words) ? moderation.words : []
+  if (words.length === 0) return false
+  const normalized = String(text).normalize('NFKC').toLowerCase().replace(/\s+/g, '')
+  const hit = words.find((word) => {
+    const w = String(word ?? '').normalize('NFKC').toLowerCase().replace(/\s+/g, '')
+    return w.length > 0 && normalized.includes(w)
+  })
+  if (hit === undefined) return false
+
+  const memberOpenid = String(author?.member_openid ?? data?.author?.id ?? '')
+  const name = String(author?.member_nickname ?? author?.username ?? memberOpenid)
+  const strikeKey = groupKey(accountId, groupOpenid) + ':' + memberOpenid
+  if (state.moderationStrikes === null || typeof state.moderationStrikes !== 'object') state.moderationStrikes = {}
+  const strikes = Number(state.moderationStrikes[strikeKey]) || 0
+  const next = strikes + 1
+  state.moderationStrikes[strikeKey] = next
+
+  // 1. 撤回
+  let recalled = false
+  let recallError = ''
+  try {
+    await bot.recallMessage(groupOpenid, messageId)
+    recalled = true
+  } catch (error) {
+    recallError = error instanceof Error ? error.message : String(error)
+  }
+
+  // 2. 处罚
+  const muteAfter = Number(moderation.muteAfter) || 0
+  const kickAfter = Number(moderation.kickAfter) || 0
+  const muteMinutes = Number(moderation.muteMinutes) || 10
+  let penalty = ''
+  try {
+    if (kickAfter > 0 && next >= kickAfter) {
+      await bot.kickMember(groupOpenid, memberOpenid)
+      penalty = '已移出群聊'
+    } else if (muteAfter > 0 && next >= muteAfter) {
+      await bot.muteMember(groupOpenid, memberOpenid, muteMinutes)
+      penalty = `已禁言 ${muteMinutes} 分钟`
+    }
+  } catch (error) {
+    penalty = `处罚失败：${error instanceof Error ? error.message : String(error)}`
+  }
+
+  // 3. 记日志 + 记录
+  const summary = [
+    recalled ? '已撤回消息' : `撤回失败：${recallError}`,
+    `命中违禁词「${hit}」`,
+    `第 ${next} 次违规`,
+    penalty,
+  ].filter(Boolean).join('；')
+  logEntry({
+    accountId, accountName: bot.name, groupOpenid, memberOpenid,
+    text: `${name}：${summary}`,
+    level: recalled ? 'warn' : 'error',
+    kind: 'moderation',
+  })
+  state.moderationEvents.push({
+    at: new Date().toISOString(), accountId, accountName: bot.name, groupOpenid,
+    memberOpenid, name, word: hit, strikes: next, recalled, recallError, penalty,
+  })
+  if (state.moderationEvents.length > 200) state.moderationEvents = state.moderationEvents.slice(-200)
+  persist()
+  broadcast()
+  return true
+}
+
 async function handleGroupMessage({ accountId, data }) {
   const groupOpenid = String(data?.group_openid ?? '')
   if (groupOpenid.length === 0) return
@@ -273,8 +363,15 @@ async function handleGroupMessage({ accountId, data }) {
   if (bot === null) return
   const author = data?.author ?? {}
   const role = String(author?.member_role ?? '')
-  if (role !== 'admin' && role !== 'owner') return
+  const messageId = String(data?.id ?? '')
   const text = parseGroupMessageText(data)
+
+  // ── 违禁词自动撤回：任何人都触发（不需要管理员） ─────────────────────
+  const moderated = await applyModeration({ accountId, bot, groupOpenid, data, messageId, text, author })
+  if (moderated) return
+
+  // 以下都是群管理命令：只有管理员/群主能用
+  if (role !== 'admin' && role !== 'owner') return
   if (text.length === 0) return
   const atOpenids = extractAtMemberOpenids(data)
   const target = atOpenids[0] ?? ''
@@ -283,6 +380,34 @@ async function handleGroupMessage({ accountId, data }) {
   let action = ''
   let done = false
   const pending = () => state.pendingJoins.filter((item) => item.accountId === accountId && item.groupOpenid === groupOpenid)
+
+  // ── 撤回报文/引用的消息 ────────────────────────────────────────────────
+  const recallCmd = /^[/／]?\s*(撤回|撤回消息|撤回这条|撤回本条|撤回一下|撤一下|删除这条|删掉这条|删这条)\s*[。.!！~～]*$/u.test(text)
+  if (recallCmd) {
+    // 引用消息时，平台会把被引用的消息 id 放在 message_reference / reply 里
+    const quotedId = String(data?.message_reference?.message_id ?? data?.message_reference?.id ?? data?.reply?.id ?? data?.reply?.message_id ?? '').trim()
+    const fallbackId = String(state.lastSentMessageId?.[key] ?? '').trim()
+    const recallId = (quotedId.length > 0 ? quotedId : (messageId || fallbackId)).trim()
+    try {
+      if (recallId.length === 0) throw new Error('没有可撤回的消息（请引用那条消息再发「撤回」）')
+      await bot.recallMessage(groupOpenid, recallId)
+      reply = '已撤回消息。'
+      action = 'recall'
+      done = true
+    } catch (error) {
+      // 撤回失败只显示原因，不做其它处理
+      reply = `撤回失败：${error instanceof Error ? error.message : String(error)}`
+      action = 'recall-failed'
+    }
+    if (reply.length > 0) await safeSend(bot, groupOpenid, reply, 'group-command')
+    logEntry({
+      accountId, accountName: bot.name, groupOpenid,
+      text: `撤回：${text} → ${reply}`, level: done ? 'info' : 'warn', kind: 'group-command', action,
+    })
+    persist()
+    broadcast()
+    return
+  }
 
   const approve = /^(同意|通过|拒绝|不同意)\s*(.*)$/u.exec(text)
   if (approve !== null) {
@@ -548,6 +673,8 @@ function snapshot() {
     groupWelcomes: state.groupWelcomes,
     groupFeatures: state.groupFeatures,
     moderation: state.moderation,
+    moderationEvents: Array.isArray(state.moderationEvents) ? state.moderationEvents.slice(-50).reverse() : [],
+    moderationStrikes: Object.entries(state.moderationStrikes ?? {}).map(([key, count]) => ({ key, count: Number(count) || 0 })).sort((a, b) => b.count - a.count).slice(0, 50),
     announcements: state.announcements,
     pendingJoins: state.pendingJoins,
     history: state.history.slice(-80).reverse(),
@@ -955,6 +1082,36 @@ const server = createServer(async (req, res) => {
         hasUpdate: info.hasUpdate === true, notes: String(info.notes ?? ''),
         url: String(info.htmlUrl ?? ''), error: String(info.error ?? ''),
       } })
+      return
+    }
+
+    // ── 撤回消息 ─────────────────────────────────────────────────────────
+    if (url.pathname === '/api/recall') {
+      const accountId = String(body.accountId ?? '')
+      const groupOpenid = String(body.groupOpenid ?? '').trim()
+      const messageId = String(body.messageId ?? '').trim()
+      const bot = bots.get(accountId)
+      if (bot === null) throw new Error('找不到这个机器人账号')
+      if (groupOpenid.length === 0) throw new Error('缺少群')
+      try {
+        if (messageId.length === 0) throw new Error('缺少 message_id：请引用要撤回的消息再发「撤回」，或填写消息 id')
+        await bot.recallMessage(groupOpenid, messageId)
+        logEntry({
+          accountId, accountName: bot.name, groupOpenid,
+          text: `手动撤回消息 ${messageId}`, level: 'info', kind: 'recall',
+        })
+        persist()
+        json(res, 200, { ok: true, recalled: true, messageId, state: snapshot() })
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error)
+        logEntry({
+          accountId, accountName: bot.name, groupOpenid,
+          text: `撤回失败：${reason}`, level: 'error', kind: 'recall', error: reason,
+        })
+        persist()
+        // 撤回失败只显示原因
+        json(res, 200, { ok: false, recalled: false, messageId, error: reason, state: snapshot() })
+      }
       return
     }
 
