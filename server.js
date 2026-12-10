@@ -24,6 +24,8 @@ import { parseRepo, extractUsername } from './lib/github.js'
 import { createUpdater } from './lib/update.js'
 import { OneBotManager } from './lib/onebot.js'
 import { createCode, renderCodeImage } from './lib/verify-image.js'
+import { renderGroupPage } from './ui/group-page.js'
+import { renderRemotePage } from './ui/remote-page.js'
 
 const APP_DIR = dirname(fileURLToPath(import.meta.url))
 const VERSION = (() => {
@@ -697,6 +699,165 @@ async function checkGroupPermissions(accountId, groupOpenid) {
     items.push({ name: 'OneBot 消息通道', ok: false, detail: '未连接（撤回他人消息/踢人需要）' })
   }
   return { ok: items.every((item) => item.ok), items }
+}
+
+// ── 分群网页 ──────────────────────────────────────────────────────────
+/** 用 pageToken 找群；同时校验过期时间。 */
+function resolveGroupPage(token) {
+  const value = String(token ?? '').trim()
+  if (value.length === 0) return null
+  const group = state.groups.find((item) => item.pageToken === value)
+  if (group === undefined) return null
+  if (group.pageExpiresAt) {
+    const expires = Date.parse(String(group.pageExpiresAt))
+    if (Number.isFinite(expires) && expires > 0 && expires < Date.now()) return null
+  }
+  const permissions = group.pagePermissions !== null && typeof group.pagePermissions === 'object'
+    ? {
+      say: group.pagePermissions.say === true,
+      joinApprove: group.pagePermissions.joinApprove === true,
+      settings: group.pagePermissions.settings === true,
+    }
+    : { say: false, joinApprove: false, settings: false }
+  return { token: value, group, permissions, expiresAt: group.pageExpiresAt || '' }
+}
+
+/** 分群网页的数据（只给这个群的）。 */
+function groupPageState(resolved) {
+  const { group, permissions } = resolved
+  const key = groupKey(group.accountId, group.groupOpenid)
+  const features = getGroupFeatures(group.accountId, group.groupOpenid)
+  return {
+    ok: true,
+    group: { name: group.name || '未命名群', openid: group.groupOpenid, accountId: group.accountId },
+    permissions,
+    expiresAt: resolved.expiresAt,
+    pendingJoins: (state.pendingJoins ?? []).filter((item) => item.accountId === group.accountId && item.groupOpenid === group.groupOpenid),
+    welcome: {
+      enabled: state.groupWelcomes?.[key]?.enabled === true,
+      text: String(state.groupWelcomes?.[key]?.text ?? ''),
+    },
+    joinAnswer: {
+      enabled: state.joinAnswers?.[key]?.enabled === true,
+      question: String(state.joinAnswers?.[key]?.question ?? ''),
+      answer: String(state.joinAnswers?.[key]?.answer ?? ''),
+    },
+    joinLevel: {
+      enabled: state.joinLevelRules?.[key]?.enabled === true,
+      minLevel: Number(state.joinLevelRules?.[key]?.minLevel) || 30,
+    },
+    joinStar: {
+      enabled: group.starEnabled === true,
+      repoUrl: String(group.repoUrl ?? ''),
+      repoSlug: parseRepo(group.repoUrl)?.slug ?? '',
+    },
+    features,
+    featureKeys: GROUP_FEATURE_KEYS,
+  }
+}
+
+/** 分群网页的接口。 */
+async function handleGroupApi({ req, res, url, resolved }) {
+  const { group, permissions } = resolved
+  const bot = bots.get(group.accountId)
+  const key = groupKey(group.accountId, group.groupOpenid)
+
+  if (url.pathname === '/gapi/state' && req.method === 'GET') {
+    json(res, 200, groupPageState(resolved))
+    return
+  }
+  if (url.pathname === '/gapi/info') {
+    const text = await groupInfoText(group.accountId, group.groupOpenid).catch((error) => String(error))
+    json(res, 200, { ok: true, text })
+    return
+  }
+  if (req.method !== 'POST') {
+    json(res, 405, { ok: false, error: 'method not allowed' })
+    return
+  }
+  const body = await readBody(req)
+
+  if (url.pathname === '/gapi/say') {
+    if (permissions.say !== true) throw new Error('没有发言权限')
+    if (bot === null) throw new Error('账号不在线')
+    const text = String(body.text ?? '').trim()
+    if (text.length === 0) throw new Error('内容不能为空')
+    await bot.sendGroupText(group.groupOpenid, text)
+    logEntry({ accountId: group.accountId, accountName: bot.name, groupOpenid: group.groupOpenid, text, level: 'info', kind: 'group-page' })
+    persist()
+    json(res, 200, { ok: true })
+    return
+  }
+  if (url.pathname === '/gapi/media') {
+    if (permissions.say !== true) throw new Error('没有发言权限')
+    if (bot === null) throw new Error('账号不在线')
+    const data = String(body.data ?? '')
+    if (data.length === 0) throw new Error('没有图片数据')
+    await bot.sendGroupMedia(group.groupOpenid, { data, fileName: String(body.name ?? 'image.jpg'), fileType: 1 })
+    logEntry({ accountId: group.accountId, accountName: bot.name, groupOpenid: group.groupOpenid, text: '从分群网页发了图片', level: 'info', kind: 'group-page' })
+    persist()
+    json(res, 200, { ok: true })
+    return
+  }
+
+  if (url.pathname === '/gapi/join') {
+    if (permissions.joinApprove !== true) throw new Error('没有审批权限')
+    if (bot === null) throw new Error('账号不在线')
+    const memberOpenid = String(body.memberOpenid ?? '').trim()
+    const item = (state.pendingJoins ?? []).find((p) => p.accountId === group.accountId
+      && p.groupOpenid === group.groupOpenid && p.memberOpenid === memberOpenid)
+    const approve = String(body.action ?? '') === 'approve'
+    await bot.approveJoinRequest(group.groupOpenid, memberOpenid, item?.joinRequestId ?? '', approve)
+    state.pendingJoins = (state.pendingJoins ?? []).filter((p) => !(p.accountId === group.accountId
+      && p.groupOpenid === group.groupOpenid && p.memberOpenid === memberOpenid))
+    state.history.push({
+      at: new Date().toISOString(), accountId: group.accountId, accountName: bot.name,
+      groupOpenid: group.groupOpenid, memberOpenid, username: item?.username ?? '',
+      action: approve ? 'approved' : 'declined', reason: '分群网页审批',
+    })
+    if (state.history.length > 300) state.history = state.history.slice(-300)
+    state.stats[approve ? 'approved' : 'declined'] += 1
+    logEntry({ accountId: group.accountId, accountName: bot.name, groupOpenid: group.groupOpenid, text: `分群网页${approve ? '同意' : '拒绝'} ${memberOpenid}`, level: 'info', kind: 'join-approval' })
+    persistNow()
+    json(res, 200, { ok: true, pendingJoins: (state.pendingJoins ?? []).filter((p) => p.accountId === group.accountId && p.groupOpenid === group.groupOpenid) })
+    return
+  }
+
+  if (url.pathname === '/gapi/settings') {
+    if (permissions.settings !== true) throw new Error('没有修改设置的权限')
+    const kind = String(body.kind ?? '')
+    if (kind === 'welcome') {
+      if (state.groupWelcomes == null) state.groupWelcomes = {}
+      state.groupWelcomes[key] = { enabled: body.enabled === true, text: String(body.text ?? '').slice(0, 500), updatedAt: new Date().toISOString() }
+    } else if (kind === 'joinAnswer') {
+      const answer = String(body.answer ?? '').trim()
+      if (body.enabled === true && answer.length === 0) throw new Error('启用前要填正确答案')
+      if (state.joinAnswers == null) state.joinAnswers = {}
+      state.joinAnswers[key] = { enabled: body.enabled === true, question: String(body.question ?? '').slice(0, 200), answer: answer.slice(0, 200), updatedAt: new Date().toISOString() }
+    } else if (kind === 'joinLevel') {
+      if (state.joinLevelRules == null) state.joinLevelRules = {}
+      state.joinLevelRules[key] = { enabled: body.enabled === true, minLevel: Math.max(1, Math.min(300, Number(body.minLevel) || 30)), updatedAt: new Date().toISOString() }
+    } else if (kind === 'joinStar') {
+      const repoUrl = String(body.repoUrl ?? '').trim()
+      if (body.enabled === true && parseRepo(repoUrl) === null) throw new Error('启用前要填合法的 GitHub 项目链接')
+      group.starEnabled = body.enabled === true
+      group.repoUrl = repoUrl.slice(0, 200)
+      group.updatedAt = new Date().toISOString()
+    } else if (kind === 'features') {
+      const picked = Array.isArray(body.enabled) ? body.enabled.map((k) => String(k)) : []
+      const patch = {}
+      for (const name of GROUP_FEATURE_KEYS) patch[name] = picked.includes(name)
+      setGroupFeatures(group.accountId, group.groupOpenid, patch)
+    } else {
+      throw new Error('未知的设置类型')
+    }
+    persistNow()
+    logEntry({ accountId: group.accountId, accountName: bot?.name ?? '未知', groupOpenid: group.groupOpenid, text: `分群网页修改设置：${kind}`, level: 'info', kind: 'group-page' })
+    json(res, 200, { ok: true })
+    return
+  }
+
+  json(res, 404, { ok: false, error: 'not found' })
 }
 
 /** 把发出的消息追加到日志文件。 */
@@ -1786,6 +1947,13 @@ function snapshot() {
           repoUrl: group.repoUrl,
           repoSlug: parseRepo(group.repoUrl)?.slug ?? '',
           updatedAt: group.updatedAt,
+          // 分群网页
+          pageToken: group.pageToken,
+          pageUrl: group.pageToken ? `http://127.0.0.1:${getConfig().port}/g/${group.pageToken}` : '',
+          pageExpiresAt: group.pageExpiresAt || '',
+          pagePermissions: group.pagePermissions !== null && typeof group.pagePermissions === 'object'
+            ? { say: group.pagePermissions.say === true, joinApprove: group.pagePermissions.joinApprove === true, settings: group.pagePermissions.settings === true }
+            : { say: false, joinApprove: false, settings: false },
           groupKey: groupKey(group.accountId, group.groupOpenid),
           features: getGroupFeatures(group.accountId, group.groupOpenid),
           welcome: state.groupWelcomes[groupKey(group.accountId, group.groupOpenid)] ?? { enabled: false, text: '' },
@@ -1888,7 +2056,48 @@ const server = createServer(async (req, res) => {
       }
       return
     }
+    // ── 分群网页 /gapi/*（token 就是群自己的 pageToken，不走主面板 token） ──
+    if (url.pathname.startsWith('/gapi/')) {
+      const token = String(url.searchParams.get('token') ?? '')
+      const resolved = resolveGroupPage(token)
+      if (resolved === null) {
+        json(res, 401, { ok: false, error: '链接无效或已过期' })
+        return
+      }
+      try {
+        await handleGroupApi({ req, res, url, resolved })
+      } catch (error) {
+        json(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) })
+      }
+      return
+    }
+    if (url.pathname.startsWith('/g/')) {
+      const token = url.pathname.slice('/g/'.length).split('/')[0]
+      const resolved = resolveGroupPage(token)
+      if (resolved === null) {
+        html(res, 404, '<!doctype html><meta charset="utf-8"><title>链接失效</title><body style="font:16px system-ui;padding:40px">这个分群网页链接无效或已过期。</body>')
+        return
+      }
+      html(res, 200, renderGroupPage(token, resolved.group, resolved.permissions, resolved.expiresAt))
+      return
+    }
+    // 远程页：手机/外网用的紧凑版（同一个 panelToken）
+    if (url.pathname === '/remote') {
+      if (!authorized(req, url)) {
+        html(res, 200, loginPage(url.searchParams.get('token') ?? ''))
+        return
+      }
+      html(res, 200, renderRemotePage(getConfig().panelToken))
+      return
+    }
     if (url.pathname === '/' || url.pathname === '/index.html') {
+      // 首页带分群 token：直接跳到那个群的分群网页（群友只记一个域名）
+      const queryToken = String(url.searchParams.get('token') ?? '').trim()
+      if (queryToken.length > 0 && resolveGroupPage(queryToken) !== null && queryToken !== getConfig().panelToken) {
+        res.writeHead(302, { location: `/g/${encodeURIComponent(queryToken)}`, 'cache-control': 'no-store' })
+        res.end()
+        return
+      }
       if (!authorized(req, url)) {
         html(res, 200, loginPage(url.searchParams.get('token') ?? ''))
         return
@@ -2789,6 +2998,23 @@ const server = createServer(async (req, res) => {
       const accountId = String(body.accountId ?? '')
       const groupOpenid = String(body.groupOpenid ?? '').trim()
       if (accountId.length === 0) throw new Error('缺少账号')
+      // ── 分群网页：生成链接 / 改权限 ──────────────────────────────────
+      if (body.action === 'page-permissions') {
+        const group = findGroup(state, accountId, groupOpenid)
+        if (group === null) throw new Error('这个群还没登记')
+        const perm = body.permissions !== null && typeof body.permissions === 'object' ? body.permissions : {}
+        group.pagePermissions = {
+          say: perm.say === true,
+          joinApprove: perm.joinApprove === true,
+          settings: perm.settings === true,
+        }
+        if (typeof body.expiresAt === 'string') group.pageExpiresAt = body.expiresAt
+        if (body.rotateToken === true) group.pageToken = newToken()
+        group.updatedAt = new Date().toISOString()
+        persistNow()
+        json(res, 200, { ok: true, state: snapshot() })
+        return
+      }
       if (body.action === 'add') {
         if (!/^[A-Za-z0-9_-]{6,}$/.test(groupOpenid)) throw new Error('group_openid 不合法')
         if (findGroup(state, accountId, groupOpenid) !== null) throw new Error('这个群已经登记过了')
