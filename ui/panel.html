@@ -419,6 +419,16 @@ button.danger{background:var(--err);color:#fff}
       <div class="muted" id="selfCheckEmpty" style="margin-top:8px">点「开始自检」检查全部功能。</div>
     </div>
     <div class="card">
+      <h2>分群网页 / 远程页</h2>
+      <div class="muted">分群网页（<code>/g/&lt;token&gt;</code>）给群友用，只看到自己群；远程页（<code>/remote?token=...</code>）是手机用的紧凑版，可看状态、发消息、审批入群。</div>
+      <div class="split"></div>
+      <div class="row">
+        <input id="remoteUrl" readonly style="flex:1 1 260px">
+        <button class="ghost sm" id="copyRemote">复制远程页地址</button>
+      </div>
+      <div class="muted" style="margin-top:8px">分群网页地址在「群与项目」页每个群那一行的「分群网页」按钮里。</div>
+    </div>
+    <div class="card">
       <h2>系统 / 更新</h2>
       <div class="muted">检查 GitHub 上是否有新版本；后端接口还没做好时这里会静默显示「—」，不会报错。</div>
       <div class="split"></div>
@@ -614,6 +624,7 @@ function renderGroups() {
         + '<td><label class="check"><input type="checkbox" data-toggle="' + esc(group.accountId) + '|' + esc(group.groupOpenid) + '" ' + (group.starEnabled ? 'checked' : '') + '> ' + (group.starEnabled ? '已开启' : '关闭') + '</label></td>'
         + '<td><button class="sm" data-save-group="' + esc(group.accountId) + '|' + esc(group.groupOpenid) + '">保存</button>'
         + ' <button class="ghost sm" data-sync-members="' + esc(group.accountId) + '|' + esc(group.groupOpenid) + '">同步成员</button>'
+        + ' <button class="ghost sm" data-group-page="' + esc(group.accountId) + '|' + esc(group.groupOpenid) + '">分群网页</button>'
         + ' <button class="ghost sm" data-remove-group="' + esc(group.accountId) + '|' + esc(group.groupOpenid) + '">移除</button></td>'
         + '</tr>'
       );
@@ -801,6 +812,10 @@ function renderSend() {
 function renderSystem() {
   if (!state) return;
   $('curVer').textContent = state.version || '—';
+  var remoteInput = $('remoteUrl');
+  if (remoteInput && !remoteInput.value) {
+    remoteInput.value = location.origin + '/remote?token=' + encodeURIComponent(TOKEN);
+  }
   var ob = state.onebot || {};
   var enabled = ob.config && ob.config.enabled === true;
   var running = ob.running === true;
@@ -935,6 +950,31 @@ document.addEventListener('click', function (event) {
         starEnabled: toggleInput ? toggleInput.checked : false,
       });
     }, '已保存');
+    return;
+  }
+  if (button.dataset.groupPage) {
+    var gpKey = button.dataset.groupPage;
+    var allGroups = [];
+    (state.accounts || []).forEach(function (acc) {
+      (acc.groups || []).forEach(function (g) { allGroups.push({ account: acc, group: g }); });
+    });
+    var found = allGroups.filter(function (x) {
+      return x.group.accountId + '|' + x.group.groupOpenid === gpKey;
+    })[0];
+    if (!found) { toast('找不到这个群', false); return; }
+    var perm = found.group.pagePermissions || {};
+    var url = found.group.pageUrl || ('/g/' + (found.group.pageToken || ''));
+    if (!found.group.pageToken) { toast('这个群还没有分群网页链接，先「刷新」一下', false); return; }
+    var say = confirm('给这个群的分群网页开「发言」权限？\n\n链接：' + url + '\n\n确定=允许发言，取消=不允许');
+    var approve = confirm('允许分群网页「审批入群」吗？');
+    var settings = confirm('允许分群网页「修改本群设置」吗？');
+    act(function () {
+      return api('/api/group', {
+        action: 'page-permissions', accountId: found.account.id, groupOpenid: found.group.groupOpenid,
+        permissions: { say: say, joinApprove: approve, settings: settings },
+      });
+    }, '分群网页权限已保存：' + url);
+    try { window.open(url, '_blank'); } catch (e) { }
     return;
   }
   if (button.dataset.syncMembers) {
@@ -1291,6 +1331,12 @@ document.addEventListener('click', function (event) {
     return;
   }
 });
+$('copyRemote').onclick = function () {
+  var el = $('remoteUrl');
+  el.select();
+  try { document.execCommand('copy'); toast('远程页地址已复制', true); }
+  catch (e) { toast('复制失败，请手动复制', false); }
+};
 $('selfCheckBtn').onclick = function () {
   $('selfCheckBadge').textContent = '检查中…';
   api('/api/selfcheck', {}).then(function (data) {
@@ -1469,8 +1515,7 @@ $('genSendBtn').onclick = function () {
         .then(function () { toast('已代写并发送', true); });
     }).catch(function (e) { $('genOut').textContent = e.message; });
 };
-var UPDATE_URL = 'https://github.com/chen7911012012-code/QQGroupBot/releases';
-function applyUpdateResult(r) {
+var UPDATE_URL = 'https://github.com/chen7911012012-code/QQGroupBot/releases';function applyUpdateResult(r) {
   r = r || {};
   $('latestVer').textContent = r.latest || '—';
   $('updateBadge').textContent = r.hasUpdate ? (r.path ? '已下载，可安装' : '有新版本') : '已是最新';
