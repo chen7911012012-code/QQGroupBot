@@ -2,7 +2,7 @@
  * 把 QQ Star Bot 应用源码同步到独立 GitHub 仓库。
  *
  * 不依赖 git：走 Contents API，逐文件比较 blob SHA，有变化才提交。
- * token 从 DSH 配置里读（和插件共用），仓库 chen7911012012-code/qqstarbot。
+ * token 从 DSH 配置里读（和插件共用），仓库 chen7911012012-code/QQGroupBot。
  *
  * 用法：node tools/sync-github.mjs
  */
@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url'
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const SETUP_ROOT = resolve(ROOT, '..', 'qqstarbot-setup')
 const OWNER = 'chen7911012012-code'
-const REPO = 'qqstarbot'
+const REPO = 'QQGroupBot'
 const BRANCH = 'main'
 
 function tokenFromDsh() {
@@ -150,7 +150,70 @@ async function main() {
     }
   }
   console.log(`同步完成：${changed}/${targets.length} 个文件有更新${failed ? `，${failed} 个失败` : ''}`)
+
+  // 把构建好的安装包上传为 Release 资产，这样程序启动时能自动下载更新
+  const version = String(JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version || '1.0.0')
+  const exeName = `QQGroupBot-Setup-${version}.exe`
+  const exePath = join(SETUP_ROOT, 'dist', exeName)
+  const fallbackExe = join(SETUP_ROOT, 'dist', 'QQStarBot-Setup-1.0.0.exe')
+  const installer = existsSync(exePath) ? exePath : (existsSync(fallbackExe) ? fallbackExe : '')
+  if (installer.length > 0) {
+    try {
+      await uploadRelease(version, installer, exeName)
+    } catch (error) {
+      console.error(`  更新包上传失败：${error instanceof Error ? error.message : String(error)}`)
+    }
+  } else {
+    console.log('  没有找到构建好的安装包，跳过 Release 上传（先运行 setup/build.mjs）')
+  }
   if (failed > 0) process.exitCode = 1
+}
+
+async function uploadRelease(version, exePath, assetName) {
+  const tag = `v${version}`
+  const releaseBody = {
+    tag_name: tag,
+    name: `QQ群管机器人 ${tag}`,
+    body: 'Windows 安装版。双击安装即可，程序会自动检测更新。',
+    draft: false,
+    prerelease: false,
+  }
+  // 找已有 Release
+  let release = null
+  const existing = await fetch(`https://api.github.com/repos/${OWNER}/${REPO}/releases/tags/${tag}`, { headers: HEADERS })
+  if (existing.ok) {
+    release = await existing.json()
+  } else {
+    const created = await fetch(`https://api.github.com/repos/${OWNER}/${REPO}/releases`, {
+      method: 'POST',
+      headers: { ...HEADERS, 'content-type': 'application/json' },
+      body: JSON.stringify(releaseBody),
+    })
+    if (!created.ok) {
+      const text = await created.text()
+      throw new Error(`创建 Release 失败：HTTP ${created.status} ${text.slice(0, 160)}`)
+    }
+    release = await created.json()
+    console.log(`  已创建 Release ${tag}`)
+  }
+  const uploadUrl = String(release?.upload_url ?? '').replace(/\{[^}]+\}/, '')
+  const assets = Array.isArray(release?.assets) ? release.assets : []
+  if (assets.some((item) => String(item?.name ?? '') === assetName)) {
+    console.log(`  Release 已有安装包 ${assetName}，跳过上传`)
+    return
+  }
+  const buffer = readFileSync(exePath)
+  console.log(`  上传安装包 ${assetName}（${(buffer.length / 1024 / 1024).toFixed(1)} MB）…`)
+  const response = await fetch(`${uploadUrl}?name=${encodeURIComponent(assetName)}`, {
+    method: 'POST',
+    headers: { ...HEADERS, 'content-type': 'application/octet-stream' },
+    body: buffer,
+  })
+  if (!response.ok) {
+    const text = await response.text()
+    throw new Error(`上传安装包失败：HTTP ${response.status} ${text.slice(0, 160)}`)
+  }
+  console.log(`  安装包已上传：${release.html_url}`)
 }
 
 main().catch((error) => {
