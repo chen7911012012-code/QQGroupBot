@@ -120,10 +120,11 @@ check('撤回失败返回 recalled=false', result.body.recalled === false)
 check('撤回失败带上平台原因', /message_id 不合法/.test(String(result.body.error)), String(result.body.error))
 check('失败原因里能看到平台 code', /40034100/.test(String(result.body.error)), String(result.body.error))
 
-// 3. 缺 message_id 时给出明确原因
+// 3. 缺 message_id 时给出明确原因（会把官方和 OneBot 两条路的原因都说清楚）
 recallShouldFail = false
 result = await api('/api/recall', { accountId: 'bot1', groupOpenid: 'GROUP-1', messageId: '' })
-check('缺 message_id 时说明原因', result.body.recalled === false && /message_id/.test(String(result.body.error)), String(result.body.error))
+check('缺 message_id 时说明原因', result.body.recalled === false
+  && /没有可撤回|message_id|OneBot/.test(String(result.body.error)), String(result.body.error))
 
 // 4. 违禁词自动撤回
 recalls.length = 0
