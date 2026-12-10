@@ -9,7 +9,9 @@
  */
 
 import { createServer } from 'node:http'
-import { readFileSync, appendFileSync } from 'node:fs'
+import { readFileSync, appendFileSync, existsSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { connect as netConnect } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import { dirname, join, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -328,7 +330,11 @@ async function selfCheck() {
   const publicBase = String(config.publicBaseUrl ?? '').trim()
   add('验证码图片可被平台拉取', publicBase.length > 0, publicBase.length > 0
     ? `公网地址：${publicBase}`
-    : '没配公网地址，验证码图可能拉不到（只影响入群验证）', 'optional', '在系统设置里填一个公网地址（如 Tailscale Funnel 域名）')
+    : '没配公网地址，验证码图可能拉不到（只影响入群验证）', 'optional', '在「更多功能」里填一个公网地址')
+  add('公网链接固定（Tailscale Funnel）', FUNNEL_CHECK_FLAG.lastError.length === 0,
+    FUNNEL_CHECK_FLAG.lastError.length === 0
+      ? `funnel ${Math.max(1, Number(config.funnelPort) || 8444)} → 127.0.0.1:${config.port}（重启后自动修复）`
+      : FUNNEL_CHECK_FLAG.lastError, 'optional', '点「修复公网地址」或检查 Tailscale 是否登录')
   const withMembers = state.groups.filter((g) => Array.isArray(g.memberList) && g.memberList.length > 0)
   add('群成员名单', withMembers.length > 0, withMembers.length > 0
     ? `${withMembers.length} 个群已同步成员`
@@ -2006,6 +2012,12 @@ function snapshot() {
       lastAt: state.lastAutoTalkAt ?? 0,
     },
     publicBaseUrl: String(getConfig().publicBaseUrl ?? ''),
+    funnel: {
+      port: Math.max(1, Number(getConfig().funnelPort) || 8444),
+      autoRepair: getConfig().funnelAutoRepair !== false,
+      ok: FUNNEL_CHECK_FLAG.lastError.length === 0,
+      lastError: FUNNEL_CHECK_FLAG.lastError,
+    },
     moderationStrikes: Object.entries(state.moderationStrikes ?? {}).map(([key, count]) => ({ key, count: Number(count) || 0 })).sort((a, b) => b.count - a.count).slice(0, 50),
     announcements: state.announcements,
     history: state.history.slice(-80).reverse(),
@@ -2864,7 +2876,16 @@ const server = createServer(async (req, res) => {
     // ── 公网地址 ─────────────────────────────────────────────────────────
     if (url.pathname === '/api/public-url') {
       if (typeof body.url === 'string') saveConfigPatch({ publicBaseUrl: body.url.trim().slice(0, 200) })
-      json(res, 200, { ok: true, publicBaseUrl: String(getConfig().publicBaseUrl ?? ''), state: snapshot() })
+      if (body.funnelPort !== undefined) saveConfigPatch({ funnelPort: Math.max(1, Math.min(65535, Number(body.funnelPort) || 8444)) })
+      if (body.repair === true) await ensureFunnel(getConfig().port)
+      json(res, 200, {
+        ok: true,
+        publicBaseUrl: String(getConfig().publicBaseUrl ?? ''),
+        funnelPort: Math.max(1, Number(getConfig().funnelPort) || 8444),
+        funnelOk: FUNNEL_CHECK_FLAG.lastError.length === 0,
+        funnelError: FUNNEL_CHECK_FLAG.lastError,
+        state: snapshot(),
+      })
       return
     }
 
@@ -3154,20 +3175,56 @@ function panelHtml(token) {
 const requestedPort = Number(getConfig().port) || 8899
 let actualPort = requestedPort
 
-function listenNext(port, attempt = 0) {
-  server.once('error', (error) => {
-    if (error?.code === 'EADDRINUSE' && attempt < 10) {
-      logger.warn(`端口 ${port} 被占用，换 ${port + 1}`)
-      listenNext(port + 1, attempt + 1)
-      return
+/**
+ * 端口被占用时**等**，不换端口。
+ *
+ * 公网链接（Tailscale Funnel）固定指向这个端口：一旦漂移到 8900，公网地址就 502。
+ * 重启时旧进程常常还没退干净，所以先探测端口，占着就等，可用再 listen。
+ */
+function probePort(port) {
+  return new Promise((resolve) => {
+    const socket = netConnect({ host: '127.0.0.1', port })
+    let settled = false
+    const finish = (inUse) => {
+      if (settled) return
+      settled = true
+      try { socket.destroy() } catch { /* ignore */ }
+      resolve(inUse)
     }
+    socket.setTimeout(600)
+    socket.once('connect', () => finish(true))
+    socket.once('timeout', () => finish(false))
+    socket.once('error', () => finish(false))
+  })
+}
+
+async function startListening(port) {
+  // 首次等待上限：短一点，失败了继续等（每轮重新计时），实在不行才报错
+  const firstWaitMs = Math.max(2_000, Number(process.env.QQSTARBOT_PORT_WAIT_MS) || 20_000)
+  let waited = 0
+  let warned = false
+  while (await probePort(port)) {
+    if (waited >= firstWaitMs) {
+      // 记一次警告，但**继续等**：旧进程迟早会退出，公网链接不能因为端口漂移而失效
+      logger.error(`端口 ${port} 已被占用 ${Math.round(waited / 1000)} 秒，仍在等待（公网链接固定指向这个端口，不会换端口）`)
+      waited = 0
+    }
+    if (!warned) {
+      logger.warn(`端口 ${port} 暂时被占用（旧进程可能还没退出），等待中…`)
+      warned = true
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    waited += 500
+  }
+  server.once('error', (error) => {
     logger.error(`HTTP 服务启动失败：${error instanceof Error ? error.message : String(error)}`)
     process.exitCode = 1
   })
   server.listen(port, '0.0.0.0', () => {
     actualPort = port
-    if (port !== requestedPort) saveConfigPatch({ port })
     logger.info(`QQ Star Bot ${VERSION} 已启动：http://127.0.0.1:${port}/?token=${getConfig().panelToken}`)
+    // 启动时把 Tailscale Funnel 拉回指向本端口（重启后公网地址不变）
+    void ensureFunnel(port)
     // 自动连已经配置好并且启用的账号
     const config = getConfig()
     for (const profile of config.accounts) {
@@ -3180,7 +3237,102 @@ function listenNext(port, attempt = 0) {
   })
 }
 
-listenNext(requestedPort)
+void startListening(requestedPort)
+
+// ── Tailscale Funnel：保证公网地址始终指向本端口 ──────────────────────
+/**
+ * 公网链接要是固定的，所以每次启动都检查一遍：
+ *   1. tailscale 在不在
+ *   2. funnel 有没有指向「本端口」
+ *   3. 没有就补上（用配置里的 funnelPort，默认 8444）
+ *
+ * 这些操作都是幂等的；失败只记日志，不影响本机使用。
+ */
+const FUNNEL_CHECK_FLAG = { done: false, lastError: '', publicUrl: '' }
+
+function findTailscaleExe() {
+  const candidates = [
+    'C:/Program Files/Tailscale/tailscale.exe',
+    'C:/Program Files (x86)/Tailscale/tailscale.exe',
+  ]
+  for (const path of candidates) {
+    try { if (existsSync(path)) return path } catch { /* ignore */ }
+  }
+  return ''
+}
+
+async function ensureFunnel(port) {
+  const config = getConfig()
+  if (config.funnelAutoRepair === false) return
+  // 测试/CI 环境跳过（避免调用 tailscale 卡住）
+  if (process.env.QQSTARBOT_NO_FUNNEL === '1') {
+    FUNNEL_CHECK_FLAG.lastError = ''
+    return
+  }
+  const exe = findTailscaleExe()
+  if (exe.length === 0) {
+    FUNNEL_CHECK_FLAG.lastError = '没找到 Tailscale（公网地址不可用，本机仍可正常使用）'
+    return
+  }
+  const funnelPort = Math.max(1, Number(config.funnelPort) || 8444)
+  try {
+    const status = await runCommand(exe, ['funnel', 'status'])
+    // 输出里形如：https://xxx.ts.net:8444 (Funnel on)\n|-- / proxy http://127.0.0.1:8899
+    const wantProxy = `127.0.0.1:${port}`
+    const lines = status.split('\n')
+    let currentPort = 0
+    let currentProxy = ''
+    for (let i = 0; i < lines.length; i += 1) {
+      const head = /:(\d+)\s*\(Funnel on\)/.exec(lines[i])
+      if (head !== null) currentPort = Number(head[1])
+      if (lines[i].includes('proxy') && currentPort === funnelPort) {
+        const proxy = /proxy\s+(\S+)/.exec(lines[i])
+        if (proxy !== null) currentProxy = proxy[1]
+      }
+    }
+    if (currentProxy.endsWith(wantProxy)) {
+      FUNNEL_CHECK_FLAG.done = true
+      FUNNEL_CHECK_FLAG.lastError = ''
+      logger.info(`公网地址正常：funnel ${funnelPort} → ${wantProxy}`)
+      return
+    }
+    // 需要（重新）设置
+    logger.info(`修正公网地址：funnel ${funnelPort} → ${wantProxy}`)
+    await runCommand(exe, ['funnel', '--bg', `--https=${funnelPort}`, String(port)])
+    FUNNEL_CHECK_FLAG.done = true
+    FUNNEL_CHECK_FLAG.lastError = ''
+  } catch (error) {
+    FUNNEL_CHECK_FLAG.lastError = error instanceof Error ? error.message : String(error)
+    logger.warn(`公网地址检查失败：${FUNNEL_CHECK_FLAG.lastError}`)
+  }
+}
+
+/** 跑一个命令并返回 stdout（超时就抛错）。 */
+function runCommand(exe, args, timeoutMs = 20_000) {
+  return new Promise((resolve, reject) => {
+    let child
+    try {
+      child = spawn(exe, args, { windowsHide: true })
+    } catch (error) {
+      reject(error)
+      return
+    }
+    let out = ''
+    let err = ''
+    const timer = setTimeout(() => {
+      try { child.kill() } catch { /* ignore */ }
+      reject(new Error(`${args.join(' ')} 超时`))
+    }, timeoutMs)
+    child.stdout?.on('data', (chunk) => { out += chunk.toString() })
+    child.stderr?.on('data', (chunk) => { err += chunk.toString() })
+    child.on('error', (error) => { clearTimeout(timer); reject(error) })
+    child.on('close', (code) => {
+      clearTimeout(timer)
+      if (code === 0) resolve(out)
+      else reject(new Error(err.trim() || out.trim() || `退出码 ${code}`))
+    })
+  })
+}
 
 process.on('SIGINT', () => {
   for (const bot of bots.values()) bot.stop()
