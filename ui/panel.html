@@ -65,6 +65,8 @@ button.danger{background:var(--err);color:#fff}
     <button data-tab="texts">提示文案</button>
     <button data-tab="records">审核记录</button>
     <button data-tab="logs">运行日志</button>
+    <button data-tab="ai">AI 与发言</button>
+    <button data-tab="tools">更多功能</button>
     <button data-tab="system">系统</button>
   </div>
 
@@ -283,6 +285,124 @@ button.danger{background:var(--err);color:#fff}
     <div class="card">
       <h2>运行日志 <button class="ghost sm" id="clearLog" style="float:right">清空</button></h2>
       <ul class="list" id="logList"></ul>
+    </div>
+  </section>
+
+  <section id="tab-ai">
+    <div class="card">
+      <h2>AI 聊天（OpenAI 兼容接口）</h2>
+      <div class="muted">填了 API Key 后：群里 @机器人 会得到模型回答，也能私聊；没填就用问答库和模板兜底。</div>
+      <div class="split"></div>
+      <div class="grid">
+        <label class="muted">Base URL<input id="aiBase" placeholder="https://api.deepseek.com"></label>
+        <label class="muted">模型<input id="aiModel" placeholder="deepseek-chat"></label>
+      </div>
+      <label class="muted" style="display:block;margin-top:8px">API Key<input id="aiKey" type="password" placeholder="留空表示不修改"></label>
+      <label class="field muted" style="display:block;margin-top:8px">人设<textarea id="aiPersona" placeholder="你是一个真实、幽默、热心的 QQ 群友…"></textarea></label>
+      <label class="check" style="margin-top:8px"><input type="checkbox" id="aiPrivate"> 允许私聊应答</label>
+      <div class="row" style="margin-top:10px">
+        <button class="sm" id="aiSave">保存 AI 设置</button>
+        <button class="ghost sm" id="aiClearKey">清除 API Key</button>
+      </div>
+      <div class="muted" id="aiHint" style="margin-top:8px"></div>
+    </div>
+    <div class="card">
+      <h2>自主发言</h2>
+      <div class="muted">开启「自主发言」的群，会按间隔从话题库随机抽一句主动开口。受静默时段和每日配额限制。</div>
+      <div class="split"></div>
+      <div class="row">
+        <label class="muted">间隔（分钟）<input id="autoInterval" type="number" min="5" max="1440" style="max-width:110px"></label>
+        <label class="muted">每日上限（0=不限）<input id="autoLimit" type="number" min="0" max="1000" style="max-width:130px"></label>
+      </div>
+      <label class="field muted" style="display:block;margin-top:8px">话题库（每行一个）<textarea id="autoTopics" placeholder="今天天气真不错&#10;有没有人也在摸鱼"></textarea></label>
+      <label class="check" style="margin-top:8px"><input type="checkbox" id="quietOn"> 启用静默时段</label>
+      <div class="row" style="margin-top:8px">
+        <input id="quietStart" type="time" style="max-width:140px">
+        <span class="muted">到</span>
+        <input id="quietEnd" type="time" style="max-width:140px">
+      </div>
+      <div class="row" style="margin-top:10px">
+        <button class="sm" id="autoSave">保存发言设置</button>
+        <button class="ghost sm" id="autoRun">立即发一次</button>
+      </div>
+      <div class="muted" id="autoHint" style="margin-top:8px"></div>
+    </div>
+  </section>
+
+  <section id="tab-tools">
+    <div class="card">
+      <h2>屏蔽成员 / 屏蔽 @</h2>
+      <div class="muted">屏蔽成员：这个人的消息完全不处理。屏蔽 @：消息里 @ 了他，整条跳过。</div>
+      <div class="split"></div>
+      <div class="row">
+        <select id="blGroup" class="grow"></select>
+        <input id="blMember" placeholder="成员 openid" style="flex:1 1 220px">
+        <button class="sm" id="blAddMember">屏蔽此人</button>
+        <button class="ghost sm" id="blAddMention">屏蔽 @他</button>
+      </div>
+      <ul class="list" id="blList"></ul>
+    </div>
+    <div class="card">
+      <h2>代管</h2>
+      <div class="muted">代管可以在群里用管理指令（禁言/踢人/审批），不需要 QQ 管理员身份。</div>
+      <div class="split"></div>
+      <div class="row">
+        <select id="gmGroup" class="grow"></select>
+        <input id="gmMember" placeholder="成员 openid" style="flex:1 1 200px">
+        <input id="gmName" placeholder="备注" style="max-width:120px">
+        <button class="sm" id="gmAdd">添加代管</button>
+      </div>
+      <ul class="list" id="gmList"></ul>
+    </div>
+    <div class="card">
+      <h2>群板块（一次发多个群）</h2>
+      <div class="muted">把几个群组成一个板块，发一次就同时发到这些群。</div>
+      <div class="split"></div>
+      <div class="row">
+        <input id="boardName" placeholder="板块名称" style="max-width:160px">
+        <select id="boardGroup" class="grow"></select>
+        <button class="ghost sm" id="boardAddTarget">加入板块</button>
+        <button class="sm" id="boardSave">保存板块</button>
+      </div>
+      <div class="muted" id="boardPicked" style="margin-top:8px">已选：无</div>
+      <div class="row" style="margin-top:8px">
+        <input id="boardText" placeholder="要发的内容" style="flex:1 1 240px">
+      </div>
+      <ul class="list" id="boardList"></ul>
+    </div>
+    <div class="card">
+      <h2>沉默成员清理</h2>
+      <div class="muted">每天在设定时间，把超过 N 天没发言、群等级低于阈值的成员移出（群主/管理员不动）。需要先同步群成员。</div>
+      <div class="split"></div>
+      <label class="check"><input type="checkbox" id="clOn"> 启用</label>
+      <div class="row" style="margin-top:8px">
+        <label class="muted">未发言天数<input id="clDays" type="number" min="1" max="3650" style="max-width:110px"></label>
+        <label class="muted">等级低于<input id="clLevel" type="number" min="0" max="100" style="max-width:110px"></label>
+        <label class="muted">时间<input id="clTime" type="time" style="max-width:130px"></label>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <button class="sm" id="clSave">保存</button>
+        <button class="ghost sm" id="clRun">立即执行</button>
+      </div>
+      <div class="muted" id="clHint" style="margin-top:8px"></div>
+    </div>
+    <div class="card">
+      <h2>群信息 / 权限自检</h2>
+      <div class="row">
+        <select id="infoGroup" class="grow"></select>
+        <button class="sm" id="infoBtn">群信息</button>
+        <button class="ghost sm" id="permBtn">权限自检</button>
+      </div>
+      <pre class="muted" id="infoOut" style="white-space:pre-wrap;margin-top:10px"></pre>
+      <ul class="list" id="permList"></ul>
+    </div>
+    <div class="card">
+      <h2>公网地址</h2>
+      <div class="muted">入群验证码图片要 QQ 平台能访问，填一个公网地址（例如 Tailscale Funnel 域名）。</div>
+      <div class="row" style="margin-top:8px">
+        <input id="publicUrl" placeholder="https://xxx.ts.net" style="flex:1 1 260px">
+        <button class="sm" id="publicUrlSave">保存</button>
+      </div>
     </div>
   </section>
 
@@ -695,6 +815,67 @@ function renderSystem() {
   if (document.activeElement !== $('obKind')) $('obKind').value = (ob.config && ob.config.kind) || 'llbot';
   if (document.activeElement !== $('obPort')) $('obPort').value = String((ob.config && ob.config.wsPort) || 3002);
 }
+function renderAi() {
+  if (!state) return;
+  var ai = state.ai || {};
+  var at = state.autoTalk || {};
+  if (document.activeElement !== $('aiBase')) $('aiBase').value = ai.baseUrl || '';
+  if (document.activeElement !== $('aiModel')) $('aiModel').value = ai.model || '';
+  if (document.activeElement !== $('aiPersona')) $('aiPersona').value = ai.persona || '';
+  $('aiPrivate').checked = ai.privateChatEnabled !== false;
+  $('aiHint').textContent = ai.hasApiKey ? '已配置 API Key（' + (ai.model || '') + '）' : '还没填 API Key：AI 聊天会退回问答库/模板';
+  if (document.activeElement !== $('autoInterval')) $('autoInterval').value = at.intervalMinutes || 120;
+  if (document.activeElement !== $('autoLimit')) $('autoLimit').value = at.dailyLimit == null ? 20 : at.dailyLimit;
+  if (document.activeElement !== $('autoTopics')) $('autoTopics').value = at.topics || '';
+  $('quietOn').checked = at.quietHoursEnabled === true;
+  if (document.activeElement !== $('quietStart')) $('quietStart').value = at.quietStart || '23:00';
+  if (document.activeElement !== $('quietEnd')) $('quietEnd').value = at.quietEnd || '08:00';
+  $('autoHint').textContent = at.lastAt
+    ? '上次自动发言：' + new Date(at.lastAt).toLocaleString('zh-CN', { hour12: false })
+    : '还没自动发过言';
+}
+function renderTools() {
+  if (!state) return;
+  groupOptions($('blGroup'), '选择群…');
+  groupOptions($('gmGroup'), '选择群…');
+  groupOptions($('boardGroup'), '选择群…');
+  groupOptions($('infoGroup'), '选择群…');
+  // 屏蔽列表
+  var items = [];
+  [['blockedMembers', '屏蔽成员'], ['blockedMentions', '屏蔽 @']].forEach(function (pair) {
+    var map = state[pair[0]] || {};
+    Object.keys(map).forEach(function (key) {
+      (map[key] || []).forEach(function (openid) {
+        items.push('<li><div>' + esc(pair[1]) + '：' + esc(openid) + '</div>'
+          + '<div class="muted">' + esc(key) + '</div>'
+          + '<button class="ghost sm" data-bl-del="' + esc(pair[0] + '|' + key + '|' + openid) + '">取消</button></li>');
+      });
+    });
+  });
+  $('blList').innerHTML = items.join('');
+  // 代管
+  $('gmList').innerHTML = (state.groupManagers || []).map(function (m) {
+    return '<li><div>' + esc(m.name || m.memberOpenid) + '</div>'
+      + '<div class="muted">' + esc(m.accountId + ' · ' + (m.groupOpenid || '').slice(-6)) + '</div>'
+      + '<button class="ghost sm" data-gm-del="' + esc(m.accountId + '|' + m.groupOpenid + '|' + m.memberOpenid) + '">取消</button></li>';
+  }).join('');
+  // 板块
+  $('boardList').innerHTML = (state.boards || []).map(function (b) {
+    return '<li><div>' + esc(b.name) + '（' + (b.targets || []).length + ' 个群）</div>'
+      + '<div class="muted">' + esc((b.targets || []).map(function (t) { return (t.groupOpenid || '').slice(-6); }).join('、')) + '</div>'
+      + '<div class="row"><button class="ghost sm" data-board-del="' + esc(b.id) + '">删除</button></div></li>';
+  }).join('');
+  // 清理
+  var cl = state.cleanup || {};
+  $('clOn').checked = cl.enabled === true;
+  if (document.activeElement !== $('clDays')) $('clDays').value = cl.days || 30;
+  if (document.activeElement !== $('clLevel')) $('clLevel').value = cl.maxLevel == null ? 1 : cl.maxLevel;
+  if (document.activeElement !== $('clTime')) $('clTime').value = cl.time || '03:00';
+  $('clHint').textContent = cl.last
+    ? '上次执行：' + new Date(cl.last.at).toLocaleString('zh-CN', { hour12: false }) + '，移出 ' + (cl.last.removed || 0) + ' 人'
+    : '还没执行过';
+  if (document.activeElement !== $('publicUrl')) $('publicUrl').value = state.publicBaseUrl || '';
+}
 function render() {
   renderStats();
   renderBots();
@@ -708,6 +889,8 @@ function render() {
   renderTexts();
   renderHistory();
   renderLogs();
+  renderAi();
+  renderTools();
 }
 
 $('tabs').addEventListener('click', function (event) {
@@ -973,6 +1156,141 @@ $('pendingJoins').onclick = function (event) {
       if (data.state) { state = data.state; render(); }
     }).catch(function (e) { toast(e.message, false); });
 };
+$('aiSave').onclick = function () {
+  act(function () {
+    return api('/api/ai', {
+      baseUrl: $('aiBase').value.trim(), model: $('aiModel').value.trim(),
+      apiKey: $('aiKey').value.trim(), persona: $('aiPersona').value,
+      privateChatEnabled: $('aiPrivate').checked,
+    });
+  }, 'AI 设置已保存');
+  $('aiKey').value = '';
+};
+$('aiClearKey').onclick = function () { act(function () { return api('/api/ai', { clearApiKey: true }); }, '已清除 API Key'); };
+$('autoSave').onclick = function () {
+  act(function () {
+    return api('/api/auto-talk', {
+      intervalMinutes: Number($('autoInterval').value) || 120,
+      dailyLimit: Number($('autoLimit').value) || 0,
+      topics: $('autoTopics').value,
+      quietHoursEnabled: $('quietOn').checked,
+      quietStart: $('quietStart').value,
+      quietEnd: $('quietEnd').value,
+    });
+  }, '发言设置已保存');
+};
+$('autoRun').onclick = function () {
+  api('/api/auto-talk', { runNow: true })
+    .then(function (data) {
+      var r = data.result || {};
+      toast('已发送 ' + (r.sent || 0) + ' 条' + (r.skipped ? '（跳过：' + r.skipped + '）' : ''), true);
+      if (data.state) { state = data.state; render(); }
+    }).catch(function (e) { toast(e.message, false); });
+};
+$('blAddMember').onclick = function () {
+  var item = selectedGroup('blGroup');
+  if (!item) { toast('先选群', false); return; }
+  act(function () {
+    return api('/api/blocklist', { action: 'add-member', accountId: item.account.id, groupOpenid: item.group.groupOpenid, memberOpenid: $('blMember').value.trim() });
+  }, '已屏蔽');
+  $('blMember').value = '';
+};
+$('blAddMention').onclick = function () {
+  var item = selectedGroup('blGroup');
+  if (!item) { toast('先选群', false); return; }
+  act(function () {
+    return api('/api/blocklist', { action: 'add-mention', accountId: item.account.id, groupOpenid: item.group.groupOpenid, memberOpenid: $('blMember').value.trim() });
+  }, '已屏蔽 @');
+  $('blMember').value = '';
+};
+$('gmAdd').onclick = function () {
+  var item = selectedGroup('gmGroup');
+  if (!item) { toast('先选群', false); return; }
+  act(function () {
+    return api('/api/managers', { action: 'add', accountId: item.account.id, groupOpenid: item.group.groupOpenid, memberOpenid: $('gmMember').value.trim(), name: $('gmName').value.trim() });
+  }, '已添加代管');
+  $('gmMember').value = '';
+  $('gmName').value = '';
+};
+var boardPicked = [];
+$('boardAddTarget').onclick = function () {
+  var item = selectedGroup('boardGroup');
+  if (!item) { toast('先选群', false); return; }
+  var key = item.account.id + '|' + item.group.groupOpenid;
+  if (boardPicked.some(function (t) { return t.accountId + '|' + t.groupOpenid === key; })) { toast('已经加过了', false); return; }
+  boardPicked.push({ accountId: item.account.id, groupOpenid: item.group.groupOpenid });
+  $('boardPicked').textContent = '已选：' + boardPicked.map(function (t) { return t.groupOpenid.slice(-6); }).join('、');
+};
+$('boardSave').onclick = function () {
+  if (boardPicked.length === 0) { toast('先加入至少一个群', false); return; }
+  act(function () {
+    return api('/api/boards', { action: 'add', name: $('boardName').value.trim() || '板块', targets: boardPicked });
+  }, '板块已保存');
+  boardPicked = [];
+  $('boardName').value = '';
+  $('boardPicked').textContent = '已选：无';
+};
+$('clSave').onclick = function () {
+  act(function () {
+    return api('/api/cleanup', { action: 'save', enabled: $('clOn').checked, days: Number($('clDays').value) || 30, maxLevel: Number($('clLevel').value) || 1, time: $('clTime').value || '03:00' });
+  }, '清理设置已保存');
+};
+$('clRun').onclick = function () {
+  api('/api/cleanup', { action: 'run' })
+    .then(function (data) {
+      var r = data.result || {};
+      toast('已移出 ' + (r.removed || 0) + ' 人', true);
+      if (data.state) { state = data.state; render(); }
+    }).catch(function (e) { toast(e.message, false); });
+};
+$('infoBtn').onclick = function () {
+  var item = selectedGroup('infoGroup');
+  if (!item) { toast('先选群', false); return; }
+  $('infoOut').textContent = '读取中…';
+  api('/api/group-info', { accountId: item.account.id, groupOpenid: item.group.groupOpenid })
+    .then(function (data) { $('infoOut').textContent = data.text || ''; })
+    .catch(function (e) { $('infoOut').textContent = e.message; });
+};
+$('permBtn').onclick = function () {
+  var item = selectedGroup('infoGroup');
+  if (!item) { toast('先选群', false); return; }
+  $('permList').innerHTML = '<li>检查中…</li>';
+  api('/api/permission-check', { accountId: item.account.id, groupOpenid: item.group.groupOpenid })
+    .then(function (data) {
+      var r = data.result || {};
+      $('permList').innerHTML = (r.items || []).map(function (it) {
+        return '<li><span class="badge ' + (it.ok ? 'ok' : 'err') + '">' + (it.ok ? '可用' : '不可用') + '</span> ' + esc(it.name)
+          + '<div class="muted">' + esc(it.detail) + '</div></li>';
+      }).join('');
+    }).catch(function (e) { $('permList').innerHTML = '<li>' + esc(e.message) + '</li>'; });
+};
+$('publicUrlSave').onclick = function () {
+  act(function () { return api('/api/public-url', { url: $('publicUrl').value.trim() }); }, '公网地址已保存');
+};
+document.addEventListener('click', function (event) {
+  var button = event.target.closest('button');
+  if (!button) return;
+  if (button.dataset.blDel) {
+    var parts = button.dataset.blDel.split('|');
+    var action = parts[0] === 'blockedMembers' ? 'remove-member' : 'remove-mention';
+    var keyParts = parts[1].split(':');
+    act(function () {
+      return api('/api/blocklist', { action: action, accountId: keyParts[0], groupOpenid: keyParts.slice(1).join(':'), memberOpenid: parts[2] });
+    }, '已取消');
+    return;
+  }
+  if (button.dataset.gmDel) {
+    var gp = button.dataset.gmDel.split('|');
+    act(function () {
+      return api('/api/managers', { action: 'remove', accountId: gp[0], groupOpenid: gp[1], memberOpenid: gp[2] });
+    }, '已取消');
+    return;
+  }
+  if (button.dataset.boardDel) {
+    act(function () { return api('/api/boards', { action: 'remove', id: button.dataset.boardDel }); }, '已删除');
+    return;
+  }
+});
 $('selfCheckBtn').onclick = function () {
   $('selfCheckBadge').textContent = '检查中…';
   api('/api/selfcheck', {}).then(function (data) {
