@@ -34,8 +34,9 @@ saveConfigPatch({
     { id: 'bot1', name: '机器人', appId: '', appSecret: '', enabled: false },
     { id: 'bot2', name: '备用', appId: '', appSecret: '', enabled: false },
   ],
-  publicBaseUrl: 'https://example.ts.net:8444',
-  funnelPort: 8444,
+  publicBaseUrl: 'https://example.ts.net',
+  funnelPort: 443,
+  funnelPath: '/qqbot',
   funnelAutoRepair: false,
 })
 
@@ -90,7 +91,7 @@ try {
 
   const cfg = JSON.parse(readFileSync(join(home, 'config.json'), 'utf8'))
   check('配置里的端口没变', cfg.port === PORT, String(cfg.port))
-  check('公网地址没被改掉', cfg.publicBaseUrl === 'https://example.ts.net:8444', String(cfg.publicBaseUrl))
+  check('公网地址没被改掉', cfg.publicBaseUrl === 'https://example.ts.net', String(cfg.publicBaseUrl))
   check('面板 token 没变', cfg.panelToken === TOKEN, String(cfg.panelToken))
 } catch (error) {
   failures += 1
