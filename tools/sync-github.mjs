@@ -124,20 +124,19 @@ async function main() {
 
   const targets = []
   // 应用本体
-  for (const rel of collect(ROOT)) targets.push({ rel, root: ROOT })
+  for (const rel of collect(ROOT)) targets.push({ rel, abs: join(ROOT, rel) })
   // 安装器源码和构建脚本（不带 dist / build / payload）
   if (existsSync(SETUP_ROOT)) {
     for (const rel of collect(SETUP_ROOT)) {
       if (rel.startsWith('src/') || rel === 'build.mjs' || rel === 'README.md') {
-        targets.push({ rel: `setup/${rel}`, root: SETUP_ROOT })
+        targets.push({ rel: `setup/${rel}`, abs: join(SETUP_ROOT, rel) })
       }
     }
   }
 
   let changed = 0
   let failed = 0
-  for (const { rel, root } of targets) {
-    const absolute = join(root, rel)
+  for (const { rel, abs: absolute } of targets) {
     if (!existsSync(absolute) || !statSync(absolute).isFile()) continue
     try {
       const result = await syncFile(rel, readFileSync(absolute))
