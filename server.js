@@ -12,10 +12,16 @@ import { createServer } from 'node:http'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { getConfig, loadConfig, readState, saveState, saveConfigPatch, newToken } from './lib/config.js'
-import { BotAccount, EVENTS } from './lib/bot.js'
+import {
+  getConfig, loadConfig, readState, saveState, saveConfigPatch, newToken,
+  groupKey, defaultGroupFeatures, normalizeGroupFeatures, normalizeModeration,
+  normalizeQaEntry, GROUP_FEATURE_KEYS,
+} from './lib/config.js'
+import { BotAccount, EVENTS, extractAtMemberOpenids, parseGroupMessageText } from './lib/bot.js'
 import { JoinAuditor, renderTemplate } from './lib/audit.js'
 import { parseRepo, extractUsername } from './lib/github.js'
+import { createUpdater } from './lib/update.js'
+import { OneBotManager } from './lib/onebot.js'
 
 const APP_DIR = dirname(fileURLToPath(import.meta.url))
 const VERSION = (() => {
@@ -84,6 +90,7 @@ function createBots() {
         broadcast()
       }
     })
+    attachBotListeners(bot)
     bots.set(profile.id, bot)
   }
 }
@@ -96,7 +103,318 @@ const auditor = new JoinAuditor({
   logger,
 })
 
+const updater = createUpdater({
+  version: VERSION,
+  logger,
+  getToken: () => getConfig().githubToken,
+})
+
+// OneBot 自动适配：掉线自动检测并重启（仅应用程序）
+const onebot = new OneBotManager({
+  getConfig: () => getConfig(),
+  logger,
+})
+onebot.setConfigSaver((patch) => saveConfigPatch(patch))
+onebot.start()
+
+// ── QA 关键词匹配（本地，无外部 LLM） ──────────────────────────────────────
+function normalizeText(text) {
+  return String(text ?? '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[\s\p{P}\p{S}]+/gu, '')
+}
+function bigrams(text) {
+  const set = new Set()
+  if (text.length <= 1) {
+    if (text.length === 1) set.add(text)
+    return set
+  }
+  for (let index = 0; index < text.length - 1; index += 1) set.add(text.slice(index, index + 2))
+  return set
+}
+function diceSimilarity(left, right) {
+  const a = bigrams(left)
+  const b = bigrams(right)
+  if (a.size === 0 || b.size === 0) return 0
+  let intersection = 0
+  for (const gram of a) if (b.has(gram)) intersection += 1
+  return (2 * intersection) / (a.size + b.size)
+}
+function matchQa(question, { loose = false } = {}) {
+  const query = normalizeText(question)
+  if (query.length === 0) return null
+  let best = null
+  for (const entry of state.qa) {
+    if (entry.enabled === false) continue
+    const target = normalizeText(entry.question)
+    if (target.length === 0) continue
+    const keywords = entry.keywords.map(normalizeText).filter(Boolean)
+    let score = 0
+    if (target === query) score = 1
+    else if (loose && keywords.length > 0 && keywords.every((keyword) => query.includes(keyword))) score = 0.95
+    else if (loose && target.length >= 2 && (query.includes(target) || target.includes(query))) score = 0.85
+    else if (loose) score = diceSimilarity(query, target)
+    if (best === null || score > best.score) best = { entry, score }
+  }
+  if (best === null || best.score < 0.45) return null
+  return best
+}
+
+// ── 群功能开关：合并到 state.groupFeatures[accountId:groupOpenid] ──────────
+function getGroupFeatures(accountId, groupOpenid) {
+  const key = groupKey(accountId, groupOpenid)
+  const stored = state.groupFeatures[key]
+  const features = normalizeGroupFeatures(stored)
+  const group = findGroup(state, accountId, groupOpenid)
+  // 老配置：star 审核沿用 state.groups[].starEnabled
+  if (group?.starEnabled === true) features.joinStar = true
+  return features
+}
+function setGroupFeatures(accountId, groupOpenid, patch) {
+  const key = groupKey(accountId, groupOpenid)
+  const features = getGroupFeatures(accountId, groupOpenid)
+  if (patch !== null && typeof patch === 'object') {
+    for (const name of GROUP_FEATURE_KEYS) {
+      if (patch[name] === undefined) continue
+      features[name] = patch[name] === true
+    }
+    if (Array.isArray(patch.enabled)) {
+      const enabled = new Set(patch.enabled.map((item) => String(item ?? '')))
+      for (const name of GROUP_FEATURE_KEYS) features[name] = enabled.has(name)
+    }
+  }
+  state.groupFeatures[key] = features
+  const group = findGroup(state, accountId, groupOpenid)
+  if (group !== undefined && group !== null) {
+    // 保存时同步 star 审核（向下兼容）
+    if (features.joinStar === true && parseRepo(group.repoUrl) !== null) group.starEnabled = true
+    else if (features.joinStar === false) group.starEnabled = false
+  }
+  persist()
+  return features
+}
+function enableFeature(accountId, groupOpenid, name) {
+  const features = getGroupFeatures(accountId, groupOpenid)
+  if (features[name] === true) return
+  features[name] = true
+  state.groupFeatures[groupKey(accountId, groupOpenid)] = features
+  persist()
+}
+function isFeatureOn(accountId, groupOpenid, name) {
+  return getGroupFeatures(accountId, groupOpenid)[name] === true
+}
+function featuresRules() {
+  const rules = {}
+  for (const group of state.groups) {
+    const key = `${group.accountId}|${group.groupOpenid}`
+    const features = getGroupFeatures(group.accountId, group.groupOpenid)
+    rules[key] = { enabled: GROUP_FEATURE_KEYS.filter((name) => features[name]) }
+  }
+  return rules
+}
+
+// ── 自动化事件处理 ─────────────────────────────────────────────────────────
+function logEntry(entry) {
+  state.log.push({ at: new Date().toISOString(), ...entry })
+  if (state.log.length > 300) state.log = state.log.slice(-300)
+  persist()
+  broadcast()
+}
+async function safeSend(bot, groupOpenid, text, kind) {
+  try {
+    await bot.sendGroupText(groupOpenid, text)
+    logEntry({ accountId: bot.id, accountName: bot.name, groupOpenid, text, level: 'info', kind })
+    return true
+  } catch (error) {
+    logEntry({
+      accountId: bot.id, accountName: bot.name, groupOpenid, text, level: 'error', kind,
+      error: error instanceof Error ? error.message : String(error),
+    })
+    return false
+  }
+}
+async function handleMemberAdd({ accountId, data }) {
+  const groupOpenid = String(data?.group_openid ?? '')
+  const memberOpenid = String(data?.member_openid ?? '')
+  if (groupOpenid.length === 0) return
+  const bot = bots.get(accountId)
+  if (bot === null) return
+  const qqLevel = Number(data?.qq_level ?? data?.qqLevel ?? 0) || 0
+  if (memberOpenid.length > 0) {
+    state.pendingJoins.push({
+      id: `pj-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      accountId, groupOpenid, memberOpenid,
+      joinRequestId: '', username: String(data?.username ?? ''), qqLevel,
+      at: new Date().toISOString(),
+    })
+    if (state.pendingJoins.length > 100) state.pendingJoins = state.pendingJoins.slice(-100)
+  }
+  if (isFeatureOn(accountId, groupOpenid, 'welcome')) {
+    const rule = state.groupWelcomes[groupKey(accountId, groupOpenid)]
+    const text = String(rule?.text ?? '').trim()
+    if (rule?.enabled === true && text.length > 0) {
+      const rendered = renderTemplate(text, {
+        user: String(data?.username ?? memberOpenid),
+        member: String(data?.username ?? memberOpenid),
+        group: findGroup(state, accountId, groupOpenid)?.name ?? groupOpenid,
+        account: bot.name,
+      })
+      await safeSend(bot, groupOpenid, rendered, 'welcome')
+    }
+  }
+  persist()
+  broadcast()
+}
+async function handleGroupMessage({ accountId, data }) {
+  const groupOpenid = String(data?.group_openid ?? '')
+  if (groupOpenid.length === 0) return
+  const bot = bots.get(accountId)
+  if (bot === null) return
+  const author = data?.author ?? {}
+  const role = String(author?.member_role ?? '')
+  if (role !== 'admin' && role !== 'owner') return
+  const text = parseGroupMessageText(data)
+  if (text.length === 0) return
+  const atOpenids = extractAtMemberOpenids(data)
+  const target = atOpenids[0] ?? ''
+  const key = groupKey(accountId, groupOpenid)
+  let reply = ''
+  let action = ''
+  let done = false
+  const pending = () => state.pendingJoins.filter((item) => item.accountId === accountId && item.groupOpenid === groupOpenid)
+
+  const approve = /^(同意|通过|拒绝|不同意)\s*(.*)$/u.exec(text)
+  if (approve !== null) {
+    const ok = approve[1] === '同意' || approve[1] === '通过'
+    const token = approve[2].trim().toUpperCase()
+    let list = pending()
+    if (token.length > 0) {
+      list = list.filter((item) => item.memberOpenid.toUpperCase() === token
+        || item.memberOpenid.toUpperCase().startsWith(token)
+        || String(item.username ?? '').toUpperCase().includes(token))
+    }
+    if (list.length === 0) reply = '没有找到对应的入群申请。'
+    else if (list.length > 1) reply = '匹配到多条申请，请带上更完整的昵称。'
+    else {
+      const item = list[0]
+      try {
+        await bot.approveJoinRequest(groupOpenid, item.memberOpenid, item.joinRequestId, ok)
+        state.pendingJoins = state.pendingJoins.filter((entry) => entry.id !== item.id)
+        state.history.push({ at: new Date().toISOString(), accountId, accountName: bot.name, groupOpenid, memberOpenid: item.memberOpenid, username: item.username, action: ok ? 'approved' : 'declined', reason: `管理员群内${ok ? '同意' : '拒绝'}` })
+        if (state.history.length > 300) state.history = state.history.slice(-300)
+        state.stats[ok ? 'approved' : 'declined'] += 1
+        reply = `已${ok ? '同意' : '拒绝'} ${item.username || item.memberOpenid} 的入群申请。`
+        action = ok ? 'approve' : 'decline'
+        done = true
+      } catch (error) {
+        reply = `操作失败：${error instanceof Error ? error.message : String(error)}`
+      }
+    }
+  } else if (/^(禁言|解禁|解除禁言)\s*(\d+)?\s*(分钟|分)?$/u.test(text) && target.length > 0) {
+    const match = /^(禁言|解禁|解除禁言)\s*(\d+)?\s*(分钟|分)?$/u.exec(text)
+    const mute = match[1] === '禁言'
+    const minutes = mute ? Math.max(1, Math.min(43200, Number(match[2]) || 10)) : 0
+    try {
+      if (mute) await bot.muteMember(groupOpenid, target, minutes)
+      else await bot.unmuteMember(groupOpenid, target)
+      reply = `已${mute ? `禁言 ${target} ${minutes} 分钟` : `解除 ${target} 的禁言`}。`
+      action = mute ? 'mute' : 'unmute'
+      done = true
+    } catch (error) {
+      reply = `操作失败：${error instanceof Error ? error.message : String(error)}`
+    }
+  } else if (/^(踢人|踢出|移出)\s*(?:@\S+)?$/u.test(text) && target.length > 0) {
+    try {
+      await bot.kickMember(groupOpenid, target)
+      reply = `已移出 ${target}。`
+      action = 'kick'
+      done = true
+    } catch (error) {
+      reply = `操作失败：${error instanceof Error ? error.message : String(error)}`
+    }
+  } else if (/^禁言\s*(\d+)?\s*(分钟|分)?$/u.test(text) && target.length === 0) {
+    const match = /^禁言\s*(\d+)?\s*(分钟|分)?$/u.exec(text)
+    const minutes = Math.max(1, Math.min(43200, Number(match[1]) || 10))
+    try {
+      const members = state.groups.find((item) => item.accountId === accountId && item.groupOpenid === groupOpenid)?.members ?? []
+      await bot.muteAll(groupOpenid, minutes, members)
+      reply = `已全员禁言 ${minutes} 分钟。`
+      action = 'mute-all'
+      done = true
+    } catch (error) {
+      reply = `操作失败：${error instanceof Error ? error.message : String(error)}`
+    }
+  } else if (isFeatureOn(accountId, groupOpenid, 'qa')) {
+    const match = matchQa(text, { loose: false })
+    if (match !== null) {
+      reply = String(match.entry.answer)
+      match.entry.hits = (Number(match.entry.hits) || 0) + 1
+      action = 'qa'
+      done = true
+    }
+  }
+  if (reply.length > 0) await safeSend(bot, groupOpenid, reply, action || 'group-command')
+  if (done || reply.length > 0) {
+    logEntry({
+      accountId, accountName: bot.name, groupOpenid,
+      text: `群管理命令：${text} → ${reply}`,
+      level: done ? 'info' : 'warn', kind: 'group-command', action,
+    })
+  }
+  persist()
+  broadcast()
+}
+
+// 把事件监听挂到已有账号实例上（createBots 在启动时调用）
+function attachBotListeners(bot) {
+  bot.addEventListener(EVENTS.memberAdd, (event) => {
+    void handleMemberAdd(event.detail).catch((error) => {
+      logger.warn(`处理新成员事件失败：${error instanceof Error ? error.message : String(error)}`)
+    })
+  })
+  bot.addEventListener(EVENTS.groupMessage, (event) => {
+    void handleGroupMessage(event.detail).catch((error) => {
+      logger.warn(`处理群消息失败：${error instanceof Error ? error.message : String(error)}`)
+    })
+  })
+}
+
+// ── 定时公告：每分钟检查 HH:MM ────────────────────────────────────────────
+let announcementBusy = false
+async function runAnnouncements(forceId = '') {
+  if (announcementBusy) return { results: [], skipped: true }
+  announcementBusy = true
+  const now = new Date()
+  const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`
+  const dateKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+  const results = []
+  try {
+    for (const entry of state.announcements) {
+      if (entry.enabled === false) continue
+      const slot = forceId === entry.id ? `manual-${Date.now()}` : (entry.time === hhmm ? `${dateKey} ${hhmm}` : '')
+      if (slot.length === 0 || entry.lastSlot === slot) continue
+      const bot = bots.get(entry.accountId)
+      if (bot === null) continue
+      entry.lastSlot = slot
+      entry.lastAt = now.toISOString()
+      persist()
+      if (!isFeatureOn(entry.accountId, entry.groupOpenid, 'announce') && !isFeatureOn(entry.accountId, entry.groupOpenid, 'announcement')) continue
+      const ok = await safeSend(bot, entry.groupOpenid, entry.text, 'announcement')
+      results.push({ id: entry.id, groupOpenid: entry.groupOpenid, ok })
+    }
+  } finally {
+    announcementBusy = false
+  }
+  return { results }
+}
+setInterval(() => { void runAnnouncements().catch(() => {}) }, 60_000).unref?.()
+
 createBots()
+for (const bot of bots.values()) attachBotListeners(bot)
+void updater.checkOnStart().then((info) => {
+  if (info?.hasUpdate) logger.info(`发现新版本：${info.latest}`)
+}).catch(() => {})
 
 async function startAccount(id) {
   const config = getConfig()
@@ -212,6 +530,11 @@ function snapshot() {
           repoUrl: group.repoUrl,
           repoSlug: parseRepo(group.repoUrl)?.slug ?? '',
           updatedAt: group.updatedAt,
+          groupKey: groupKey(group.accountId, group.groupOpenid),
+          features: getGroupFeatures(group.accountId, group.groupOpenid),
+          welcome: state.groupWelcomes[groupKey(group.accountId, group.groupOpenid)] ?? { enabled: false, text: '' },
+          joinAnswer: state.joinAnswers[groupKey(group.accountId, group.groupOpenid)] ?? { enabled: false, question: '', answer: '' },
+          joinLevel: state.joinLevelRules[groupKey(group.accountId, group.groupOpenid)] ?? { enabled: false, minLevel: 30 },
           stats: {
             checks: state.history.filter((item) => item.groupOpenid === group.groupOpenid && item.accountId === group.accountId).length,
             approved: state.history.filter((item) => item.groupOpenid === group.groupOpenid && item.accountId === group.accountId && item.action === 'approved').length,
@@ -219,10 +542,20 @@ function snapshot() {
         })),
       }
     }),
+    qa: state.qa,
+    joinAnswers: state.joinAnswers,
+    joinLevelRules: state.joinLevelRules,
+    groupWelcomes: state.groupWelcomes,
+    groupFeatures: state.groupFeatures,
+    moderation: state.moderation,
+    announcements: state.announcements,
+    pendingJoins: state.pendingJoins,
     history: state.history.slice(-80).reverse(),
     log: state.log.slice(-100).reverse(),
     stats: state.stats,
     github: auditor.github.status(),
+    update: updater.status(),
+    onebot: { ...onebot.snapshot(), config: { ...getConfig().onebot } },
   }
 }
 
@@ -277,11 +610,384 @@ const server = createServer(async (req, res) => {
       json(res, 200, snapshot())
       return
     }
+    // ── 新功能的只读 GET 接口 ────────────────────────────────────────────
+    if (req.method === 'GET' && url.pathname === '/api/qa') {
+      const entries = state.qa.map((item) => ({
+        id: item.id, question: item.question, answer: item.answer,
+        keywords: item.keywords, hits: Number(item.hits) || 0, enabled: item.enabled !== false,
+        createdAt: item.createdAt, updatedAt: item.updatedAt,
+      }))
+      json(res, 200, {
+        ok: true, entries,
+        qa: entries,
+        stats: { count: entries.length, enabled: entries.filter((item) => item.enabled).length, hits: entries.reduce((sum, item) => sum + item.hits, 0) },
+        state: snapshot(),
+      })
+      return
+    }
+    if (req.method === 'GET' && url.pathname === '/api/group-features') {
+      json(res, 200, { ok: true, rules: featuresRules(), features: state.groupFeatures, state: snapshot() })
+      return
+    }
+    if (req.method === 'GET' && url.pathname === '/api/group-rule') {
+      const rules = {}
+      for (const group of state.groups) {
+        const key = `${group.accountId}|${group.groupOpenid}`
+        const gkey = groupKey(group.accountId, group.groupOpenid)
+        rules[key] = {
+          joinAnswer: state.joinAnswers[gkey] ?? { enabled: false, question: '', answer: '' },
+          joinLevel: state.joinLevelRules[gkey] ?? { enabled: false, minLevel: 30 },
+          welcome: state.groupWelcomes[gkey] ?? { enabled: false, text: '' },
+        }
+      }
+      json(res, 200, {
+        ok: true, rules,
+        joinAnswers: state.joinAnswers, joinLevelRules: state.joinLevelRules, groupWelcomes: state.groupWelcomes,
+        state: snapshot(),
+      })
+      return
+    }
+    if (req.method === 'GET' && url.pathname === '/api/moderation') {
+      json(res, 200, { ok: true, moderation: { ...state.moderation }, state: snapshot() })
+      return
+    }
+    if (req.method === 'GET' && url.pathname === '/api/announcements') {
+      json(res, 200, { ok: true, announcements: state.announcements, state: snapshot() })
+      return
+    }
+    if (req.method === 'GET' && url.pathname === '/api/update') {
+      json(res, 200, { ok: true, result: {
+        current: String(updater.status().current ?? VERSION),
+        latest: String(updater.status().latest ?? ''),
+        hasUpdate: updater.status().hasUpdate === true,
+        notes: String(updater.status().notes ?? ''),
+        url: String(updater.status().htmlUrl ?? ''),
+        error: String(updater.status().error ?? ''),
+      } })
+      return
+    }
     if (req.method !== 'POST') {
       json(res, 405, { ok: false, error: 'method not allowed' })
       return
     }
     const body = await readBody(req)
+
+    // ── QA 问答库 ────────────────────────────────────────────────────────
+    if (url.pathname === '/api/qa' || url.pathname === '/api/qa/lookup') {
+      const action = String(body.action ?? 'list')
+      if (url.pathname === '/api/qa/lookup' || action === 'lookup') {
+        const question = String(body.question ?? '')
+        const match = matchQa(question, { loose: true })
+        json(res, 200, { ok: true, match, answer: match ? String(match.entry.answer) : '' })
+        return
+      }
+      if (action === 'add') {
+        const entry = normalizeQaEntry({
+          question: body.question,
+          answer: body.answer,
+          keywords: typeof body.keywords === 'string'
+            ? body.keywords.split(/[,，\n]/).map((item) => item.trim()).filter(Boolean)
+            : body.keywords,
+          enabled: body.enabled === undefined ? true : body.enabled === true,
+        })
+        if (entry.question.length === 0) throw new Error('问题不能为空')
+        if (entry.answer.length === 0) throw new Error('答案不能为空')
+        const duplicate = state.qa.find((item) => normalizeText(item.question) === normalizeText(entry.question))
+        if (duplicate !== undefined) {
+          duplicate.answer = entry.answer
+          duplicate.keywords = entry.keywords
+          duplicate.enabled = entry.enabled
+          duplicate.updatedAt = entry.createdAt
+          persistNow()
+          json(res, 200, { ok: true, entry: duplicate, updated: true, state: snapshot() })
+          return
+        }
+        state.qa.push(entry)
+        persistNow()
+        json(res, 200, { ok: true, entry, updated: false, state: snapshot() })
+        return
+      }
+      if (action === 'remove') {
+        const id = String(body.id ?? '')
+        const before = state.qa.length
+        state.qa = state.qa.filter((item) => item.id !== id)
+        if (state.qa.length === before) throw new Error('没有找到这条问答')
+        persistNow()
+        json(res, 200, { ok: true, removed: true, state: snapshot() })
+        return
+      }
+      if (action === 'toggle') {
+        const entry = state.qa.find((item) => item.id === String(body.id ?? ''))
+        if (entry === undefined) throw new Error('没有找到这条问答')
+        entry.enabled = body.enabled === undefined ? entry.enabled !== true : body.enabled === true
+        persistNow()
+        json(res, 200, { ok: true, entry, state: snapshot() })
+        return
+      }
+      json(res, 200, { ok: true, entries: state.qa, qa: state.qa, state: snapshot() })
+      return
+    }
+
+    // ── 群功能开关 / 入群问答 / 等级 / 欢迎 ──────────────────────────────
+    if (url.pathname === '/api/group-features') {
+      const action = String(body.action ?? 'list')
+      const accountId = String(body.accountId ?? '')
+      const groupOpenid = String(body.groupOpenid ?? '').trim()
+      if (action !== 'save') {
+        json(res, 200, { ok: true, rules: featuresRules(), features: state.groupFeatures, state: snapshot() })
+        return
+      }
+      if (accountId.length === 0 || groupOpenid.length === 0) throw new Error('缺少账号或群')
+      const patch = body.features !== null && typeof body.features === 'object' ? body.features : body
+      const features = setGroupFeatures(accountId, groupOpenid, patch)
+      persistNow()
+      broadcast()
+      json(res, 200, { ok: true, features, rules: featuresRules(), state: snapshot() })
+      return
+    }
+
+    if (url.pathname === '/api/group-rule') {
+      const action = String(body.action ?? 'list')
+      const accountId = String(body.accountId ?? '')
+      const groupOpenid = String(body.groupOpenid ?? '').trim()
+      const key = groupKey(accountId, groupOpenid)
+      if (action !== 'save' && action !== 'level' && action !== 'welcome') {
+        json(res, 200, {
+          ok: true,
+          rules: Object.fromEntries(state.groups.map((group) => [
+            `${group.accountId}|${group.groupOpenid}`,
+            {
+              joinAnswer: state.joinAnswers[groupKey(group.accountId, group.groupOpenid)] ?? { enabled: false, question: '', answer: '' },
+              joinLevel: state.joinLevelRules[groupKey(group.accountId, group.groupOpenid)] ?? { enabled: false, minLevel: 30 },
+              welcome: state.groupWelcomes[groupKey(group.accountId, group.groupOpenid)] ?? { enabled: false, text: '' },
+            },
+          ])),
+          joinAnswers: state.joinAnswers,
+          joinLevelRules: state.joinLevelRules,
+          groupWelcomes: state.groupWelcomes,
+          state: snapshot(),
+        })
+        return
+      }
+      if (accountId.length === 0 || groupOpenid.length === 0) throw new Error('缺少账号或群')
+      let rule = null
+      if (action === 'level') {
+        const minLevel = Math.max(1, Math.min(300, Math.round(Number(body.minLevel) || 30)))
+        rule = { enabled: body.enabled === true, minLevel, updatedAt: new Date().toISOString() }
+        state.joinLevelRules[key] = rule
+        enableFeature(accountId, groupOpenid, 'joinLevel')
+      } else if (action === 'welcome') {
+        rule = { enabled: body.enabled === true, text: String(body.text ?? '').slice(0, 2000), updatedAt: new Date().toISOString() }
+        state.groupWelcomes[key] = rule
+        enableFeature(accountId, groupOpenid, 'welcome')
+      } else {
+        const incoming = body.joinAnswer ?? body.joinLevel ?? body.welcome ?? body
+        if (body.joinAnswer !== undefined && body.joinAnswer !== null && typeof body.joinAnswer === 'object') {
+          const answer = String(body.joinAnswer.answer ?? '').trim()
+          if (body.joinAnswer.enabled === true && answer.length === 0) throw new Error('请先填写正确答案')
+          rule = {
+            enabled: body.joinAnswer.enabled === true,
+            question: String(body.joinAnswer.question ?? '').slice(0, 200),
+            answer: answer.slice(0, 200),
+            updatedAt: new Date().toISOString(),
+          }
+          state.joinAnswers[key] = rule
+          enableFeature(accountId, groupOpenid, 'joinAnswer')
+        }
+        if (body.joinLevel !== undefined && body.joinLevel !== null && typeof body.joinLevel === 'object') {
+          const minLevel = Math.max(1, Math.min(300, Math.round(Number(body.joinLevel.minLevel) || 30)))
+          rule = { enabled: body.joinLevel.enabled === true, minLevel, updatedAt: new Date().toISOString() }
+          state.joinLevelRules[key] = rule
+          enableFeature(accountId, groupOpenid, 'joinLevel')
+        }
+        if (body.welcome !== undefined && body.welcome !== null && typeof body.welcome === 'object') {
+          rule = { enabled: body.welcome.enabled === true, text: String(body.welcome.text ?? '').slice(0, 2000), updatedAt: new Date().toISOString() }
+          state.groupWelcomes[key] = rule
+          enableFeature(accountId, groupOpenid, 'welcome')
+        }
+        // 顶层简写：answer / question / minLevel / text
+        if (incoming === body && (body.answer !== undefined || body.minLevel !== undefined || body.text !== undefined)) {
+          if (body.answer !== undefined) {
+            const answer = String(body.answer ?? '').trim()
+            if (body.enabled === true && answer.length === 0) throw new Error('请先填写正确答案')
+            rule = { enabled: body.enabled === true, question: String(body.question ?? '').slice(0, 200), answer: answer.slice(0, 200), updatedAt: new Date().toISOString() }
+            state.joinAnswers[key] = rule
+            enableFeature(accountId, groupOpenid, 'joinAnswer')
+          }
+          if (body.minLevel !== undefined) {
+            const minLevel = Math.max(1, Math.min(300, Math.round(Number(body.minLevel) || 30)))
+            rule = { enabled: body.enabled === true, minLevel, updatedAt: new Date().toISOString() }
+            state.joinLevelRules[key] = rule
+            enableFeature(accountId, groupOpenid, 'joinLevel')
+          }
+          if (body.text !== undefined) {
+            rule = { enabled: body.enabled === true, text: String(body.text ?? '').slice(0, 2000), updatedAt: new Date().toISOString() }
+            state.groupWelcomes[key] = rule
+            enableFeature(accountId, groupOpenid, 'welcome')
+          }
+        }
+        if (rule === null) throw new Error('没有提供要保存的规则')
+      }
+      persistNow()
+      broadcast()
+      json(res, 200, { ok: true, rule, rules: Object.fromEntries(state.groups.map((group) => [
+        `${group.accountId}|${group.groupOpenid}`,
+        {
+          joinAnswer: state.joinAnswers[groupKey(group.accountId, group.groupOpenid)] ?? { enabled: false, question: '', answer: '' },
+          joinLevel: state.joinLevelRules[groupKey(group.accountId, group.groupOpenid)] ?? { enabled: false, minLevel: 30 },
+          welcome: state.groupWelcomes[groupKey(group.accountId, group.groupOpenid)] ?? { enabled: false, text: '' },
+        },
+      ])), state: snapshot() })
+      return
+    }
+
+    // ── 违禁词 ───────────────────────────────────────────────────────────
+    if (url.pathname === '/api/moderation') {
+      const action = String(body.action ?? 'list')
+      if (action === 'save') {
+        const words = Array.isArray(body.words)
+          ? body.words
+          : typeof body.words === 'string' ? body.words.split(/[,，\n]/) : []
+        state.moderation = normalizeModeration({
+          ...state.moderation,
+          ...body,
+          words,
+        })
+        persistNow()
+        broadcast()
+        json(res, 200, { ok: true, moderation: { ...state.moderation }, state: snapshot() })
+        return
+      }
+      json(res, 200, { ok: true, moderation: { ...state.moderation }, state: snapshot() })
+      return
+    }
+
+    // ── 定时公告 ─────────────────────────────────────────────────────────
+    if (url.pathname === '/api/announcements') {
+      const action = String(body.action ?? 'list')
+      if (action === 'add') {
+        const accountId = String(body.accountId ?? '')
+        const groupOpenid = String(body.groupOpenid ?? '').trim()
+        if (accountId.length === 0 || groupOpenid.length === 0) throw new Error('缺少账号或群')
+        const time = String(body.time ?? '').trim()
+        if (!/^\d{2}:\d{2}$/.test(time)) throw new Error('时间格式应为 HH:MM')
+        const text = String(body.text ?? '').trim()
+        if (text.length === 0) throw new Error('公告内容不能为空')
+        const entry = {
+          id: String(body.id ?? `ann-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`),
+          accountId, groupOpenid, time, text: text.slice(0, 2000),
+          enabled: body.enabled === undefined ? true : body.enabled === true,
+        }
+        const existing = state.announcements.find((item) => item.id === entry.id)
+        if (existing !== undefined) Object.assign(existing, entry)
+        else state.announcements.push(entry)
+        persistNow()
+        json(res, 200, { ok: true, entry, state: snapshot() })
+        return
+      }
+      if (action === 'remove') {
+        const id = String(body.id ?? '')
+        const before = state.announcements.length
+        state.announcements = state.announcements.filter((item) => item.id !== id)
+        if (state.announcements.length === before) throw new Error('没有找到这条公告')
+        persistNow()
+        json(res, 200, { ok: true, removed: true, state: snapshot() })
+        return
+      }
+      if (action === 'run' || action === 'send') {
+        const results = await runAnnouncements(String(body.id ?? ''))
+        json(res, 200, { ok: true, ...results, state: snapshot() })
+        return
+      }
+      json(res, 200, { ok: true, announcements: state.announcements, state: snapshot() })
+      return
+    }
+
+    // ── 手动发消息 / DeepSeek 代写（本地模板） ───────────────────────────
+    if (url.pathname === '/api/send') {
+      const accountId = String(body.accountId ?? '')
+      const groupOpenid = String(body.groupOpenid ?? '').trim()
+      const text = String(body.text ?? '').trim()
+      if (accountId.length === 0 || groupOpenid.length === 0) throw new Error('缺少账号或群')
+      if (text.length === 0) throw new Error('发送内容不能为空')
+      const bot = bots.get(accountId)
+      if (bot === null) throw new Error('账号实例不存在')
+      await bot.sendGroupText(groupOpenid, text)
+      logEntry({ accountId, accountName: bot.name, groupOpenid, text, level: 'info', kind: 'manual-send' })
+      json(res, 200, { ok: true, sent: true })
+      return
+    }
+    if (url.pathname === '/api/generate') {
+      const topic = String(body.topic ?? '').trim()
+      let text = ''
+      if (topic.length > 0) {
+        const match = matchQa(topic, { loose: true })
+        if (match !== null) text = String(match.entry.answer)
+      }
+      if (text.length === 0 && state.qa.length > 0) {
+        const enabled = state.qa.filter((item) => item.enabled !== false)
+        const pool = enabled.length > 0 ? enabled : state.qa
+        const pick = pool[Math.floor(Math.random() * pool.length)]
+        text = `关于「${pick.question}」：${pick.answer}`
+      }
+      if (text.length === 0) {
+        text = `今天是 ${new Date().toLocaleDateString('zh-CN')}，${topic || '新的一天'}，大家怎么看？`
+      }
+      json(res, 200, { ok: true, text: text.slice(0, 1500) })
+      return
+    }
+
+    // ── 检查更新 ─────────────────────────────────────────────────────────
+    if (url.pathname === '/api/update') {
+      const action = String(body.action ?? 'check')
+      if (action === 'update') {
+        const info = await updater.refresh({ download: true })
+        json(res, 200, { ok: true, result: {
+          current: String(info.current ?? VERSION), latest: String(info.latest ?? ''),
+          hasUpdate: info.hasUpdate === true, notes: String(info.notes ?? ''),
+          url: String(info.htmlUrl ?? ''), error: String(info.error ?? ''), path: String(info.path ?? ''),
+        } })
+        return
+      }
+      const info = updater.status()
+      json(res, 200, { ok: true, result: {
+        current: String(info.current ?? VERSION), latest: String(info.latest ?? ''),
+        hasUpdate: info.hasUpdate === true, notes: String(info.notes ?? ''),
+        url: String(info.htmlUrl ?? ''), error: String(info.error ?? ''),
+      } })
+      return
+    }
+
+    // ── OneBot 自动适配（掉线检测 + 自动重启） ─────────────────────────────
+    if (url.pathname === '/api/onebot') {
+      const action = String(body.action ?? 'status')
+      if (action === 'save') {
+        const patch = {}
+        if (typeof body.enabled === 'boolean') patch.enabled = body.enabled
+        if (['llbot', 'napcat', 'custom'].includes(String(body.kind ?? ''))) patch.kind = String(body.kind)
+        if (body.wsPort !== undefined) patch.wsPort = Math.max(1, Math.min(65535, Number(body.wsPort) || 3002))
+        if (typeof body.webuiUrl === 'string') patch.webuiUrl = body.webuiUrl.trim().slice(0, 200)
+        if (body.checkIntervalSec !== undefined) patch.checkIntervalSec = Math.max(15, Math.min(3600, Number(body.checkIntervalSec) || 60))
+        if (Object.keys(patch).length > 0) saveConfigPatch({ onebot: { ...getConfig().onebot, ...patch } })
+        onebot.start()
+        // 保存后立刻检测一次，让面板马上看到最新状态
+        await onebot.tick()
+        json(res, 200, { ok: true, onebot: onebot.snapshot(), state: snapshot() })
+        return
+      }
+      if (action === 'check') {
+        const result = await onebot.healthCheck()
+        json(res, 200, { ok: true, onebot: result, state: snapshot() })
+        return
+      }
+      if (action === 'restart') {
+        const result = await onebot.restart(true)
+        json(res, 200, { ok: true, onebot: result, state: snapshot() })
+        return
+      }
+      json(res, 200, { ok: true, onebot: onebot.snapshot(), state: snapshot() })
+      return
+    }
 
     if (url.pathname === '/api/account') {
       const action = String(body.action ?? '')
