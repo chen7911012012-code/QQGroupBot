@@ -53,10 +53,12 @@ function blobSha(buffer) {
 
 function collect(dir, base = '') {
   const files = []
-  const SKIP = new Set(['node_modules', '.git', 'dist', 'build', 'payload', '.DS_Store'])
+  const SKIP = new Set(['node_modules', '.git', 'dist', 'build', 'payload', '.DS_Store', 'updates', 'logs'])
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (SKIP.has(entry.name)) continue
     if (entry.name.endsWith('.log') || entry.name.endsWith('.tmp')) continue
+    // 运行日志 / 数据文件不进仓库
+    if (entry.name === 'qq-replies.md' || entry.name === 'state.json' || entry.name === 'config.json' || entry.name === 'update.json') continue
     const rel = base ? `${base}/${entry.name}` : entry.name
     const abs = join(dir, entry.name)
     if (entry.isDirectory()) files.push(...collect(abs, rel))
