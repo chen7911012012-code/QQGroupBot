@@ -9,9 +9,9 @@
  */
 
 import { createServer } from 'node:http'
-import { readFileSync } from 'node:fs'
+import { readFileSync, appendFileSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   getConfig, loadConfig, readState, saveState, saveConfigPatch, newToken,
@@ -220,8 +220,11 @@ function featuresRules() {
 
 // ── 自动化事件处理 ─────────────────────────────────────────────────────────
 function logEntry(entry) {
-  state.log.push({ at: new Date().toISOString(), ...entry })
+  const record = { at: new Date().toISOString(), ...entry }
+  state.log.push(record)
   if (state.log.length > 300) state.log = state.log.slice(-300)
+  // 成功发出的消息也落一份到回复日志文件
+  if (entry.ok !== false && entry.text) appendReplyLog(record)
   persist()
   broadcast()
 }
@@ -328,6 +331,18 @@ async function selfCheck() {
   add('群成员名单', withMembers.length > 0, withMembers.length > 0
     ? `${withMembers.length} 个群已同步成员`
     : '还没同步过群成员（全员禁言需要它）', 'optional', '在「群与项目」里点「同步成员」')
+  const aiReady = String(config.aiApiKey ?? '').length > 0
+  add('AI 聊天', aiReady, aiReady ? `已配置模型 ${config.aiModel}` : '没填 API Key（AI 聊天与代写会退回模板）',
+    'optional', '在「AI 设置」里填 API Key')
+  add('自主发言', Object.values(state.groupFeatures ?? {}).some((f) => f?.autoTalk === true),
+    Object.values(state.groupFeatures ?? {}).some((f) => f?.autoTalk === true) ? '已在部分群开启' : '没有群开启',
+    'optional', '在群功能开关里勾选「自主发言」')
+  add('今日运势', Object.values(state.groupFeatures ?? {}).some((f) => f?.fortune === true),
+    Object.values(state.groupFeatures ?? {}).some((f) => f?.fortune === true) ? '已在部分群开启' : '没有群开启',
+    'optional', '在群功能开关里勾选「今日运势」')
+  add('屏蔽成员', Object.values(state.blockedMembers ?? {}).some((list) => Array.isArray(list) && list.length > 0),
+    '按需使用（不配置就是不过滤）', 'optional', '在「屏蔽成员」里添加')
+  add('回复日志', true, String(config.replyLogFile ?? ''), 'optional', '')
 
   // 4. 撤回能力
   const officialRecall = connected.length > 0
@@ -565,6 +580,373 @@ async function tryVerifyCode({ accountId, bot, groupOpenid, data, text }) {
   persist()
   broadcast()
   return true
+}
+
+// ── 沉默成员清理 ──────────────────────────────────────────────────────
+/**
+ * 每天在设定时间，把「超过 N 天没发言 + 群等级低于阈值」的成员清出去。
+ * 群主/管理员不动。需要 OneBot 群号才能踢。
+ */
+async function runInactiveCleanup() {
+  const config = getConfig()
+  if (config.inactiveCleanupEnabled !== true) return { removed: 0 }
+  const time = String(config.inactiveCleanupTime ?? '03:00')
+  const now = new Date()
+  const pad = (n) => String(n).padStart(2, '0')
+  const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+  const clock = `${pad(now.getHours())}:${pad(now.getMinutes())}`
+  if (clock !== time) return { removed: 0, skipped: 'time' }
+  if (state.lastCleanupDate === today) return { removed: 0, skipped: 'done' }
+
+  const days = Math.max(1, Number(config.inactiveCleanupDays) || 30)
+  const maxLevel = Number(config.inactiveCleanupMaxLevel) || 1
+  const cutoff = Date.now() - days * 24 * 60 * 60_000
+  let removed = 0
+  const details = []
+  for (const group of state.groups) {
+    const list = Array.isArray(group.memberList) ? group.memberList : []
+    if (list.length === 0) continue
+    const bot = bots.get(group.accountId)
+    if (bot === null || bot.status.state !== 'connected') continue
+    for (const member of list) {
+      if (!member.userId) continue
+      if (member.role === 'owner' || member.role === 'admin') continue
+      const level = Number(member.level) || 0
+      if (level > maxLevel) continue
+      const activity = state.memberActivity?.[`${group.accountId}:${group.groupOpenid}:${member.userId}`]
+      const lastAt = Number(activity?.lastAt) || 0
+      if (lastAt > cutoff) continue
+      const groupId = resolveNapcatGroupId(group.groupOpenid)
+      if (groupId.length === 0 || onebot.status.channelConnected !== true) continue
+      try {
+        await onebot.call('set_group_kick', { group_id: Number(groupId), user_id: Number(member.userId), reject_add_request: false })
+        removed += 1
+        details.push(`${member.name || member.userId}（${group.name || group.groupOpenid}）`)
+      } catch (error) {
+        logger.warn(`清理成员失败 ${member.userId}：${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+  }
+  state.lastCleanupDate = today
+  state.lastCleanup = { at: new Date().toISOString(), removed, details: details.slice(0, 50) }
+  logEntry({ accountId: '', accountName: '系统', groupOpenid: '', text: `沉默成员清理：移出 ${removed} 人`, level: 'info', kind: 'cleanup' })
+  persist()
+  broadcast()
+  return { removed, details }
+}
+
+// ── 群信息 ────────────────────────────────────────────────────────────
+async function groupInfoText(accountId, groupOpenid) {
+  const bot = bots.get(accountId)
+  if (bot === null) throw new Error('账号实例不存在')
+  const lines = []
+  const group = state.groups.find((item) => item.accountId === accountId && item.groupOpenid === groupOpenid)
+  lines.push(`群名：${group?.name || '未知'}`)
+  lines.push(`openid：${groupOpenid}`)
+  const groupId = resolveNapcatGroupId(groupOpenid)
+  if (groupId.length > 0) lines.push(`QQ 群号：${groupId}`)
+  try {
+    const info = await bot.fetchGroupInfo(groupOpenid)
+    if (info?.member_count) lines.push(`成员数：${info.member_count}`)
+    if (info?.max_member_count) lines.push(`上限：${info.max_member_count}`)
+  } catch (error) {
+    lines.push(`官方接口：${error instanceof Error ? error.message : String(error)}`)
+  }
+  if (groupId.length > 0 && onebot.status.channelConnected === true) {
+    try {
+      const info = await onebot.call('get_group_info', { group_id: Number(groupId) }, 10_000)
+      if (info) {
+        if (info.member_count) lines.push(`成员数（OneBot）：${info.member_count}`)
+        if (info.group_name) lines.push(`群名（OneBot）：${info.group_name}`)
+        if (info.create_time) lines.push(`建群时间：${new Date(info.create_time * 1000).toLocaleString('zh-CN')}`)
+      }
+    } catch { /* 忽略 */ }
+  }
+  if (Array.isArray(group?.memberList) && group.memberList.length > 0) {
+    const admins = group.memberList.filter((m) => m.role === 'admin' || m.role === 'owner')
+    lines.push(`已同步成员：${group.memberList.length} 人（管理 ${admins.length} 人）`)
+    lines.push(`同步时间：${group.membersSyncedAt ? new Date(group.membersSyncedAt).toLocaleString('zh-CN') : '未知'}`)
+  }
+  return lines.join('\n')
+}
+
+// ── 群权限自检 ────────────────────────────────────────────────────────
+async function checkGroupPermissions(accountId, groupOpenid) {
+  const bot = bots.get(accountId)
+  if (bot === null) return { ok: false, items: [{ name: '账号', ok: false, detail: '账号实例不存在' }] }
+  const items = []
+  const probe = async (name, fn) => {
+    try {
+      await fn()
+      items.push({ name, ok: true, detail: '可用' })
+    } catch (error) {
+      items.push({ name, ok: false, detail: error instanceof Error ? error.message : String(error) })
+    }
+  }
+  await probe('读取群信息', () => bot.fetchGroupInfo(groupOpenid))
+  await probe('读取禁言设置', () => bot.api('GET', `/v2/groups/${encodeURIComponent(groupOpenid)}/restrict_chat_setting`))
+  if (onebot.status.channelConnected === true) {
+    const groupId = resolveNapcatGroupId(groupOpenid)
+    if (groupId.length > 0) {
+      await probe('OneBot 读群信息', () => onebot.call('get_group_info', { group_id: Number(groupId) }, 8_000))
+      await probe('OneBot 拉群成员', () => onebot.call('get_group_member_list', { group_id: Number(groupId) }, 15_000))
+    } else {
+      items.push({ name: 'OneBot 群号', ok: false, detail: '这个群还没对上 OneBot 群号（群里发条消息即可配对）' })
+    }
+  } else {
+    items.push({ name: 'OneBot 消息通道', ok: false, detail: '未连接（撤回他人消息/踢人需要）' })
+  }
+  return { ok: items.every((item) => item.ok), items }
+}
+
+/** 把发出的消息追加到日志文件。 */
+function appendReplyLog(entry) {
+  try {
+    const config = getConfig()
+    const name = String(config.replyLogFile ?? 'qq-replies.md')
+    const path = isAbsolute(name) ? name : join(APP_DIR, name)
+    const line = `- ${new Date().toLocaleString('zh-CN', { hour12: false })} [${entry.accountName || ''}] ${entry.text}\n`
+    appendFileSync(path, line, 'utf8')
+  } catch {
+    // 写不进去不影响运行
+  }
+}
+
+// ── AI 模型调用 ───────────────────────────────────────────────────────
+/**
+ * 调 OpenAI 兼容接口（DeepSeek / 通义 / 任意兼容端点）。
+ * 没配 apiKey 就直接返回空串，调用方回退到模板。
+ */
+async function callModel(prompt, { system = '', maxTokens = 300 } = {}) {
+  const config = getConfig()
+  const apiKey = String(config.aiApiKey ?? '').trim()
+  if (apiKey.length === 0) return ''
+  const base = String(config.aiBaseUrl ?? 'https://api.deepseek.com').replace(/\/+$/, '')
+  const model = String(config.aiModel ?? 'deepseek-chat').trim()
+  try {
+    const response = await fetch(`${base}/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({
+        model,
+        messages: [
+          ...(system.length > 0 ? [{ role: 'system', content: system }] : []),
+          { role: 'user', content: prompt },
+        ],
+        max_tokens: maxTokens,
+        temperature: 0.8,
+      }),
+      signal: AbortSignal.timeout(30_000),
+    })
+    if (!response.ok) {
+      logger.warn(`模型调用失败：HTTP ${response.status}`)
+      return ''
+    }
+    const data = await response.json()
+    const text = String(data?.choices?.[0]?.message?.content ?? '').trim()
+    return text
+  } catch (error) {
+    logger.warn(`模型调用异常：${error instanceof Error ? error.message : String(error)}`)
+    return ''
+  }
+}
+
+/**
+ * AI 聊天：群功能 chat 开启时，@机器人 或私聊会得到模型回答。
+ * 先用问答库命中（便宜），未命中再调模型。
+ */
+async function tryChat({ accountId, bot, groupOpenid, data, text, isPrivate = false }) {
+  if (!isFeatureOn(accountId, groupOpenid, 'chat') && !isPrivate) return false
+  if (isPrivate && getConfig().privateChatEnabled !== true) return false
+  if (text.length === 0) return false
+  const atBot = Array.isArray(data?.mentions) && data.mentions.some((m) => m && m.is_you === true)
+  // 群里只在 @机器人 时接话，避免抢话
+  if (!isPrivate && !atBot) return false
+
+  // 先看问答库
+  const match = matchQa(text, { loose: true })
+  if (match !== null) {
+    const answer = String(match.entry.answer ?? '')
+    if (answer.length > 0) {
+      match.entry.hits = (Number(match.entry.hits) || 0) + 1
+      if (isPrivate) await bot.sendC2CText(groupOpenid, answer)
+      else await safeSend(bot, groupOpenid, answer, 'chat')
+      persist()
+      return true
+    }
+  }
+
+  const persona = String(getConfig().aiPersona ?? '').trim()
+    || '你是一个真实、幽默、热心的 QQ 群友，说话简短自然，像群里随手聊天，不用 Markdown，不列条目。'
+  const reply = await callModel(text, { system: persona, maxTokens: 200 })
+  if (reply.length === 0) {
+    // 模型不可用：给一句柔和兜底，不让用户觉得机器人死了
+    const fallback = '这个我暂时答不上来，换个问法试试？'
+    if (isPrivate) await bot.sendC2CText(groupOpenid, fallback)
+    else await safeSend(bot, groupOpenid, fallback, 'chat')
+    return true
+  }
+  if (isPrivate) await bot.sendC2CText(groupOpenid, reply.slice(0, 1500))
+  else await safeSend(bot, groupOpenid, reply.slice(0, 1500), 'chat')
+  logEntry({
+    accountId, accountName: bot.name, groupOpenid,
+    text: `AI 回复：${text.slice(0, 30)} → ${reply.slice(0, 30)}`, level: 'info', kind: 'chat',
+  })
+  persist()
+  broadcast()
+  return true
+}
+
+// ── 今日运势 ──────────────────────────────────────────────────────────
+const FORTUNES = [
+  { level: '大吉', text: '今天做什么都顺，适合把重要的事推出去。' },
+  { level: '中吉', text: '稳中有进，别急躁，按计划走就好。' },
+  { level: '小吉', text: '小事顺利，大事再等等也无妨。' },
+  { level: '平', text: '平平淡淡，适合休息和整理。' },
+  { level: '小凶', text: '小事容易出岔子，多检查一遍。' },
+  { level: '大凶', text: '今天少说话多做事，避开争执。' },
+]
+const FORTUNE_ITEMS = ['宜：早睡', '宜：发呆', '宜：喝水', '宜：散步', '宜：看书', '宜：吃好点', '忌：熬夜', '忌：冲动下单', '忌：跟人呛声', '忌：拖延', '忌：久坐']
+
+function fortuneFor(seed) {
+  let hash = 0
+  for (let i = 0; i < seed.length; i += 1) hash = (hash * 131 + seed.charCodeAt(i)) % 9973
+  const level = FORTUNES[hash % FORTUNES.length]
+  const good = FORTUNE_ITEMS.filter((item) => item.startsWith('宜'))
+  const bad = FORTUNE_ITEMS.filter((item) => item.startsWith('忌'))
+  return {
+    level: level.level,
+    text: level.text,
+    luck: 40 + (hash % 61),
+    good: good[hash % good.length],
+    bad: bad[hash % bad.length],
+  }
+}
+
+/**
+ * 今日运势：群里直接发「今日运势」，每人每天一次，图文一条。
+ */
+async function tryFortune({ accountId, bot, groupOpenid, data, text }) {
+  const clean = String(text ?? '').replace(/\s+/g, '').trim()
+  if (!/^[/／]?(今日运势|运势|抽签)$/u.test(clean)) return false
+  if (!isFeatureOn(accountId, groupOpenid, 'fortune')) return false
+  const memberOpenid = String(data?.author?.member_openid ?? '')
+  if (memberOpenid.length === 0) return false
+  const dayKey = checkinDayKey()
+  const key = `${groupKey(accountId, groupOpenid)}:${memberOpenid}:${dayKey}`
+  if (state.fortunes === null || typeof state.fortunes !== 'object') state.fortunes = {}
+  const name = String(data?.author?.member_nickname ?? data?.author?.username ?? '').trim() || '群友'
+  const cached = state.fortunes[key]
+  if (cached !== undefined) {
+    await sendRichSafe(bot, groupOpenid, [
+      `今天已经抽过了：${cached.level}（运势 ${cached.luck}）`,
+      `${cached.good} · ${cached.bad}`,
+      `明天再来～`,
+    ].join('\n'), null)
+    return true
+  }
+  const result = fortuneFor(`${accountId}:${groupOpenid}:${memberOpenid}:${dayKey}`)
+  state.fortunes[key] = { ...result, name, at: new Date().toISOString() }
+  const picture = await fetchCheckinImage()
+  const lines = [
+    `${name} 的今日运势：${result.level}（运势 ${result.luck}）`,
+    result.text,
+    `${result.good} · ${result.bad}`,
+  ]
+  await sendRichSafe(bot, groupOpenid, lines.join('\n'), picture)
+  logEntry({
+    accountId, accountName: bot.name, groupOpenid,
+    text: `${name} 抽运势：${result.level}`, level: 'info', kind: 'fortune',
+  })
+  persist()
+  broadcast()
+  return true
+}
+
+// ── 自主发言 ──────────────────────────────────────────────────────────
+/**
+ * 按设定间隔在指定群主动开口（用话题库随机抽）。
+ * 受每日配额和静默时段限制，避免半夜刷屏。
+ */
+async function runAutoTalk() {
+  const config = getConfig()
+  const groups = Object.entries(state.groupFeatures ?? {})
+    .filter(([, f]) => f?.autoTalk === true)
+    .map(([key]) => key)
+  if (groups.length === 0) return { sent: 0 }
+  const now = Date.now()
+  const intervalMs = Math.max(5, Number(config.autoIntervalMinutes) || 120) * 60_000
+  if (now - (Number(state.lastAutoTalkAt) || 0) < intervalMs) return { sent: 0, skipped: 'interval' }
+  if (isQuietHours()) return { sent: 0, skipped: 'quiet' }
+  const topics = String(config.autoTopics ?? '').split(/[\n,，、]+/).map((item) => item.trim()).filter(Boolean)
+  if (topics.length === 0) return { sent: 0, skipped: 'no-topics' }
+  let sent = 0
+  for (const key of groups) {
+    const [accountId, groupOpenid] = key.split(':')
+    const bot = bots.get(accountId)
+    if (bot === null || bot.status.state !== 'connected') continue
+    if (!quotaAvailable(accountId, groupOpenid)) continue
+    const topic = topics[Math.floor(Math.random() * topics.length)]
+    const text = await composeLine(topic)
+    const ok = await safeSend(bot, groupOpenid, text, 'auto-talk')
+    if (ok) {
+      sent += 1
+      countUsage(accountId, groupOpenid)
+    }
+  }
+  state.lastAutoTalkAt = now
+  persist()
+  return { sent }
+}
+
+/** 静默时段（默认 23:00-08:00），期间不主动发言。 */
+function isQuietHours() {
+  const config = getConfig()
+  if (config.quietHoursEnabled !== true) return false
+  const start = String(config.quietHoursStart ?? '23:00')
+  const end = String(config.quietHoursEnd ?? '08:00')
+  const now = new Date()
+  const minutes = now.getHours() * 60 + now.getMinutes()
+  const parse = (value) => {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(value)
+    return m === null ? 0 : Number(m[1]) * 60 + Number(m[2])
+  }
+  const from = parse(start)
+  const to = parse(end)
+  return from <= to ? (minutes >= from && minutes < to) : (minutes >= from || minutes < to)
+}
+
+/** 每日主动发言配额。 */
+function quotaAvailable(accountId, groupOpenid) {
+  const config = getConfig()
+  const limit = Number(config.dailyLimit) || 0
+  if (limit <= 0) return true
+  const key = `${groupKey(accountId, groupOpenid)}:${checkinDayKey()}`
+  if (state.usage === null || typeof state.usage !== 'object') state.usage = {}
+  return (Number(state.usage[key]) || 0) < limit
+}
+
+function countUsage(accountId, groupOpenid) {
+  if (state.usage === null || typeof state.usage !== 'object') state.usage = {}
+  const key = `${groupKey(accountId, groupOpenid)}:${checkinDayKey()}`
+  state.usage[key] = (Number(state.usage[key]) || 0) + 1
+}
+
+/** 用话题生成一句话（有模型就调用，没有就用模板）。 */
+async function composeLine(topic) {
+  const config = getConfig()
+  const provider = String(config.aiProvider ?? '').trim()
+  if (provider.length > 0) {
+    const text = await callModel(`用一句自然、口语化的中文聊这句话题，不要列表不要客套：${topic}`)
+    if (text.length > 0) return text.slice(0, 500)
+  }
+  const templates = [
+    `突然想到：${topic}，你们怎么看？`,
+    `${topic} —— 有人有同感吗`,
+    `刚才在琢磨${topic}这个事，感觉挺有意思`,
+    `${topic}，今天也在想这个`,
+  ]
+  return templates[Math.floor(Math.random() * templates.length)]
 }
 
 // ── 签到 ──────────────────────────────────────────────────────────────
@@ -975,6 +1357,31 @@ async function handleGroupMessage({ accountId, data }) {
   const messageId = String(data?.id ?? '')
   const text = parseGroupMessageText(data)
 
+  // 活跃度：记下最后发言时间，沉默清理要用
+  const memberKey = `${accountId}:${groupOpenid}:${String(author?.member_openid ?? '')}`
+  if (memberKey.length > 0 && String(author?.member_openid ?? '').length > 0) {
+    if (state.memberActivity == null) state.memberActivity = {}
+    state.memberActivity[memberKey] = {
+      lastAt: Date.now(),
+      name: String(author?.member_nickname ?? author?.username ?? ''),
+      count: (Number(state.memberActivity[memberKey]?.count) || 0) + 1,
+    }
+  }
+
+  // 屏蔽成员：他的消息一律不处理（也不做任何回复）
+  const blockedKey = `${accountId}:${groupOpenid}`
+  const blockedList = state.blockedMembers?.[blockedKey] ?? []
+  if (blockedList.includes(String(author?.member_openid ?? ''))) return
+  // 屏蔽 @：消息里 @ 了被屏蔽的人，整条跳过
+  const mentionBlocked = state.blockedMentions?.[blockedKey] ?? []
+  if (mentionBlocked.length > 0) {
+    const mentioned = extractAtMemberOpenids(data)
+    if (mentioned.some((id) => mentionBlocked.includes(id))) return
+  }
+  // 代管：配置里的成员等同管理员
+  const isManager = (state.groupManagers ?? []).some((m) => m.accountId === accountId
+    && m.groupOpenid === groupOpenid && m.memberOpenid === String(author?.member_openid ?? ''))
+
   // 记下来给 OneBot 配对群号用（同一句官方和 OneBot 都会收到）
   if (text.length > 0) rememberSentText(accountId, groupOpenid, String(data?.content ?? text))
 
@@ -1000,6 +1407,18 @@ async function handleGroupMessage({ accountId, data }) {
     if (checked) return
   }
 
+  // ── 今日运势 ──────────────────────────────────────────────────────────
+  if (text.length > 0 && !moderated) {
+    const fortune = await tryFortune({ accountId, bot, groupOpenid, data, text })
+    if (fortune) return
+  }
+
+  // ── AI 聊天（@机器人 才会接） ─────────────────────────────────────────
+  if (text.length > 0 && !moderated) {
+    const chatted = await tryChat({ accountId, bot, groupOpenid, data, text })
+    if (chatted) return
+  }
+
   // ── 问答库自动回答：任何人问都答（不需要管理员） ─────────────────────
   if (text.length > 0 && !moderated) {
     const answered = await tryAnswerQa({ accountId, bot, groupOpenid, data, text })
@@ -1007,7 +1426,7 @@ async function handleGroupMessage({ accountId, data }) {
   }
 
   // 以下都是群管理命令：只有管理员/群主能用
-  if (role !== 'admin' && role !== 'owner') return
+  if (role !== 'admin' && role !== 'owner' && !isManager) return
   if (text.length === 0) return
   const atOpenids = extractAtMemberOpenids(data)
   const target = atOpenids[0] ?? ''
@@ -1144,11 +1563,27 @@ async function handleGroupMessage({ accountId, data }) {
   broadcast()
 }
 
+/** 私聊消息：只做 AI 应答（受 privateChatEnabled 控制）。 */
+async function handlePrivateMessage({ accountId, data }) {
+  const bot = bots.get(accountId)
+  if (bot === null) return
+  const openid = String(data?.author?.user_openid ?? data?.author?.id ?? '')
+  if (openid.length === 0) return
+  const text = String(data?.content ?? '').replace(/\s+/g, ' ').trim()
+  if (text.length === 0) return
+  await tryChat({ accountId, bot, groupOpenid: openid, data, text, isPrivate: true })
+}
+
 // 把事件监听挂到已有账号实例上（createBots 在启动时调用）
 function attachBotListeners(bot) {
   bot.addEventListener(EVENTS.memberAdd, (event) => {
     void handleMemberAdd(event.detail).catch((error) => {
       logger.warn(`处理新成员事件失败：${error instanceof Error ? error.message : String(error)}`)
+    })
+  })
+  bot.addEventListener(EVENTS.privateMessage, (event) => {
+    void handlePrivateMessage(event.detail).catch((error) => {
+      logger.warn(`处理私聊消息失败：${error instanceof Error ? error.message : String(error)}`)
     })
   })
   bot.addEventListener(EVENTS.groupMessage, (event) => {
@@ -1172,14 +1607,53 @@ async function runAnnouncements(forceId = '') {
       if (entry.enabled === false) continue
       const slot = forceId === entry.id ? `manual-${Date.now()}` : (entry.time === hhmm ? `${dateKey} ${hhmm}` : '')
       if (slot.length === 0 || entry.lastSlot === slot) continue
+      // 指定日期：只有那天发
+      if (entry.date && entry.date !== dateKey && forceId !== entry.id) continue
       const bot = bots.get(entry.accountId)
       if (bot === null) continue
-      entry.lastSlot = slot
-      entry.lastAt = now.toISOString()
+      // 目标群：支持多群（targets）或单群（groupOpenid）
+      const targets = Array.isArray(entry.targets) && entry.targets.length > 0
+        ? entry.targets
+        : [{ accountId: entry.accountId, groupOpenid: entry.groupOpenid }]
+      let allOk = true
+      const perTarget = []
+      for (const target of targets) {
+        const targetBot = bots.get(target.accountId ?? entry.accountId)
+        if (targetBot === null) { allOk = false; perTarget.push({ ok: false, error: '账号不存在' }); continue }
+        if (!isFeatureOn(target.accountId ?? entry.accountId, target.groupOpenid, 'announce')
+          && !isFeatureOn(target.accountId ?? entry.accountId, target.groupOpenid, 'announcement')) {
+          perTarget.push({ ok: false, error: '该群未开启定时公告', groupOpenid: target.groupOpenid })
+          continue
+        }
+        try {
+          let text = String(entry.text ?? '')
+          if (entry.everyone === true) text = `<qqbot-at-everyone /> ${text}`
+          if (entry.imageUrl) {
+            await targetBot.sendGroupRich(target.groupOpenid, text, {
+              url: String(entry.imageUrl),
+              width: Number(entry.imageWidth) || 640,
+              height: Number(entry.imageHeight) || 640,
+              alt: entry.name || '公告配图',
+              everyone: entry.everyone === true,
+            })
+          } else if (entry.everyone === true) {
+            await targetBot.sendGroupRich(target.groupOpenid, text, {})
+          } else {
+            await targetBot.sendGroupText(target.groupOpenid, text)
+          }
+          perTarget.push({ ok: true, groupOpenid: target.groupOpenid })
+        } catch (error) {
+          allOk = false
+          perTarget.push({ ok: false, groupOpenid: target.groupOpenid, error: error instanceof Error ? error.message : String(error) })
+        }
+      }
+      // 只有全成功才记 slot，失败的下次还会重试
+      if (allOk) {
+        entry.lastSlot = slot
+        entry.lastAt = now.toISOString()
+      }
       persist()
-      if (!isFeatureOn(entry.accountId, entry.groupOpenid, 'announce') && !isFeatureOn(entry.accountId, entry.groupOpenid, 'announcement')) continue
-      const ok = await safeSend(bot, entry.groupOpenid, entry.text, 'announcement')
-      results.push({ id: entry.id, groupOpenid: entry.groupOpenid, ok })
+      results.push({ id: entry.id, ok: allOk, targets: perTarget })
     }
   } finally {
     announcementBusy = false
@@ -1187,6 +1661,10 @@ async function runAnnouncements(forceId = '') {
   return { results }
 }
 setInterval(() => { void runAnnouncements().catch(() => {}) }, 60_000).unref?.()
+// 自主发言：每分钟检查一次是否到点
+setInterval(() => { void runAutoTalk().catch(() => {}) }, 60_000).unref?.()
+// 沉默成员清理：每分钟检查一次是否到设定时间
+setInterval(() => { void runInactiveCleanup().catch(() => {}) }, 60_000).unref?.()
 
 createBots()
 // 注意：监听已经在 createBots() 里挂过，这里不能再挂一遍，否则每条消息会处理两次
@@ -1329,6 +1807,37 @@ function snapshot() {
     qaTriggerMode: ['keyword', 'at', 'both'].includes(String(getConfig().qaTriggerMode)) ? String(getConfig().qaTriggerMode) : 'both',
     pendingJoins: state.pendingJoins ?? [],
     moderationEvents: Array.isArray(state.moderationEvents) ? state.moderationEvents.slice(-50).reverse() : [],
+    blockedMembers: state.blockedMembers ?? {},
+    blockedMentions: state.blockedMentions ?? {},
+    groupManagers: state.groupManagers ?? [],
+    boards: state.boards ?? [],
+    checkins: state.checkins ?? {},
+    fortunes: state.fortunes ?? {},
+    cleanup: {
+      enabled: getConfig().inactiveCleanupEnabled === true,
+      days: getConfig().inactiveCleanupDays,
+      maxLevel: getConfig().inactiveCleanupMaxLevel,
+      time: getConfig().inactiveCleanupTime,
+      last: state.lastCleanup ?? null,
+    },
+    ai: {
+      provider: getConfig().aiProvider,
+      baseUrl: getConfig().aiBaseUrl,
+      model: getConfig().aiModel,
+      hasApiKey: String(getConfig().aiApiKey ?? '').length > 0,
+      persona: getConfig().aiPersona,
+      privateChatEnabled: getConfig().privateChatEnabled !== false,
+    },
+    autoTalk: {
+      intervalMinutes: getConfig().autoIntervalMinutes,
+      topics: getConfig().autoTopics,
+      quietHoursEnabled: getConfig().quietHoursEnabled === true,
+      quietStart: getConfig().quietHoursStart,
+      quietEnd: getConfig().quietHoursEnd,
+      dailyLimit: getConfig().dailyLimit,
+      lastAt: state.lastAutoTalkAt ?? 0,
+    },
+    publicBaseUrl: String(getConfig().publicBaseUrl ?? ''),
     moderationStrikes: Object.entries(state.moderationStrikes ?? {}).map(([key, count]) => ({ key, count: Number(count) || 0 })).sort((a, b) => b.count - a.count).slice(0, 50),
     announcements: state.announcements,
     history: state.history.slice(-80).reverse(),
@@ -1679,8 +2188,16 @@ const server = createServer(async (req, res) => {
         if (text.length === 0) throw new Error('公告内容不能为空')
         const entry = {
           id: String(body.id ?? `ann-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`),
-          accountId, groupOpenid, time, text: text.slice(0, 2000),
+          accountId, groupOpenid, time,
+          text: text.slice(0, 2000),
           enabled: body.enabled === undefined ? true : body.enabled === true,
+          // 增强项：@所有人 / 配图 / 指定日期 / 多群
+          everyone: body.everyone === true,
+          imageUrl: String(body.imageUrl ?? '').trim().slice(0, 500),
+          date: /^\d{4}-\d{2}-\d{2}$/.test(String(body.date ?? '')) ? String(body.date) : '',
+          ...(Array.isArray(body.targets) && body.targets.length > 0
+            ? { targets: body.targets.slice(0, 10).map((t) => ({ accountId: String(t.accountId ?? accountId), groupOpenid: String(t.groupOpenid ?? '').trim() })).filter((t) => t.groupOpenid.length > 0) }
+            : {}),
         }
         const existing = state.announcements.find((item) => item.id === entry.id)
         if (existing !== undefined) Object.assign(existing, entry)
@@ -1935,6 +2452,229 @@ const server = createServer(async (req, res) => {
       if (!['keyword', 'at', 'both'].includes(mode)) throw new Error('触发方式只能是 keyword / at / both')
       saveConfigPatch({ qaTriggerMode: mode })
       json(res, 200, { ok: true, mode, state: snapshot() })
+      return
+    }
+
+    // ── 屏蔽成员 / 屏蔽 @ ────────────────────────────────────────────────
+    if (url.pathname === '/api/blocklist') {
+      const action = String(body.action ?? 'list')
+      if (state.blockedMembers === null || typeof state.blockedMembers !== 'object') state.blockedMembers = {}
+      if (state.blockedMentions === null || typeof state.blockedMentions !== 'object') state.blockedMentions = {}
+      if (action === 'add-member' || action === 'remove-member') {
+        const key = `${String(body.accountId ?? '')}:${String(body.groupOpenid ?? '')}`
+        const openid = String(body.memberOpenid ?? '').trim()
+        if (openid.length === 0) throw new Error('缺少成员 openid')
+        const list = new Set(state.blockedMembers[key] ?? [])
+        if (action === 'add-member') list.add(openid)
+        else list.delete(openid)
+        state.blockedMembers[key] = [...list]
+        persistNow()
+        json(res, 200, { ok: true, state: snapshot() })
+        return
+      }
+      if (action === 'add-mention' || action === 'remove-mention') {
+        const key = `${String(body.accountId ?? '')}:${String(body.groupOpenid ?? '')}`
+        const openid = String(body.memberOpenid ?? '').trim()
+        if (openid.length === 0) throw new Error('缺少成员 openid')
+        const list = new Set(state.blockedMentions[key] ?? [])
+        if (action === 'add-mention') list.add(openid)
+        else list.delete(openid)
+        state.blockedMentions[key] = [...list]
+        persistNow()
+        json(res, 200, { ok: true, state: snapshot() })
+        return
+      }
+      json(res, 200, { ok: true, blockedMembers: state.blockedMembers, blockedMentions: state.blockedMentions, state: snapshot() })
+      return
+    }
+
+    // ── 代管 ─────────────────────────────────────────────────────────────
+    if (url.pathname === '/api/managers') {
+      const action = String(body.action ?? 'list')
+      const accountId = String(body.accountId ?? '')
+      const groupOpenid = String(body.groupOpenid ?? '').trim()
+      if (!Array.isArray(state.groupManagers)) state.groupManagers = []
+      if (action === 'add') {
+        const memberOpenid = String(body.memberOpenid ?? '').trim()
+        if (memberOpenid.length === 0) throw new Error('缺少成员 openid')
+        if (!state.groupManagers.some((m) => m.accountId === accountId && m.groupOpenid === groupOpenid && m.memberOpenid === memberOpenid)) {
+          state.groupManagers.push({
+            accountId, groupOpenid, memberOpenid,
+            name: String(body.name ?? '').slice(0, 40),
+            at: new Date().toISOString(),
+          })
+        }
+        persistNow()
+        json(res, 200, { ok: true, state: snapshot() })
+        return
+      }
+      if (action === 'remove') {
+        const memberOpenid = String(body.memberOpenid ?? '').trim()
+        state.groupManagers = state.groupManagers.filter((m) => !(m.accountId === accountId && m.groupOpenid === groupOpenid && m.memberOpenid === memberOpenid))
+        persistNow()
+        json(res, 200, { ok: true, state: snapshot() })
+        return
+      }
+      json(res, 200, { ok: true, managers: state.groupManagers, state: snapshot() })
+      return
+    }
+
+    // ── 群板块（一次发多个群） ───────────────────────────────────────────
+    if (url.pathname === '/api/boards') {
+      const action = String(body.action ?? 'list')
+      if (!Array.isArray(state.boards)) state.boards = []
+      if (action === 'add') {
+        const name = String(body.name ?? '').trim().slice(0, 40)
+        const targets = Array.isArray(body.targets) ? body.targets.slice(0, 10) : []
+        if (name.length === 0) throw new Error('板块名称不能为空')
+        if (targets.length === 0) throw new Error('至少要选一个群')
+        state.boards.push({ id: `board-${Date.now().toString(36)}`, name, targets, at: new Date().toISOString() })
+        persistNow()
+        json(res, 200, { ok: true, state: snapshot() })
+        return
+      }
+      if (action === 'remove') {
+        state.boards = state.boards.filter((b) => b.id !== String(body.id ?? ''))
+        persistNow()
+        json(res, 200, { ok: true, state: snapshot() })
+        return
+      }
+      if (action === 'send') {
+        const board = state.boards.find((b) => b.id === String(body.id ?? ''))
+        if (board === undefined) throw new Error('板块不存在')
+        const text = String(body.text ?? '').trim()
+        if (text.length === 0) throw new Error('内容不能为空')
+        const results = []
+        for (const target of board.targets) {
+          const bot = bots.get(target.accountId)
+          if (bot === null) { results.push({ ok: false, error: '账号不存在' }); continue }
+          try {
+            await bot.sendGroupText(target.groupOpenid, text)
+            results.push({ ok: true, groupOpenid: target.groupOpenid })
+          } catch (error) {
+            results.push({ ok: false, groupOpenid: target.groupOpenid, error: error instanceof Error ? error.message : String(error) })
+          }
+        }
+        json(res, 200, { ok: true, results, state: snapshot() })
+        return
+      }
+      json(res, 200, { ok: true, boards: state.boards, state: snapshot() })
+      return
+    }
+
+    // ── 群信息 ───────────────────────────────────────────────────────────
+    if (url.pathname === '/api/group-info') {
+      const text = await groupInfoText(String(body.accountId ?? ''), String(body.groupOpenid ?? '').trim())
+      json(res, 200, { ok: true, text, state: snapshot() })
+      return
+    }
+
+    // ── 群权限自检 ───────────────────────────────────────────────────────
+    if (url.pathname === '/api/permission-check') {
+      const result = await checkGroupPermissions(String(body.accountId ?? ''), String(body.groupOpenid ?? '').trim())
+      json(res, 200, { ok: true, result, state: snapshot() })
+      return
+    }
+
+    // ── 沉默成员清理：立即执行 / 保存设置 ────────────────────────────────
+    if (url.pathname === '/api/cleanup') {
+      const action = String(body.action ?? 'save')
+      if (action === 'run') {
+        const result = await runInactiveCleanup()
+        json(res, 200, { ok: true, result, state: snapshot() })
+        return
+      }
+      const patch = {}
+      if (body.enabled !== undefined) patch.inactiveCleanupEnabled = body.enabled === true
+      if (body.days !== undefined) patch.inactiveCleanupDays = Math.max(1, Math.min(3650, Number(body.days) || 30))
+      if (body.maxLevel !== undefined) patch.inactiveCleanupMaxLevel = Math.max(0, Math.min(100, Number(body.maxLevel) || 1))
+      if (typeof body.time === 'string' && /^\d{2}:\d{2}$/.test(body.time)) patch.inactiveCleanupTime = body.time
+      if (Object.keys(patch).length > 0) saveConfigPatch(patch)
+      json(res, 200, { ok: true, cleanup: {
+        enabled: getConfig().inactiveCleanupEnabled === true,
+        days: getConfig().inactiveCleanupDays,
+        maxLevel: getConfig().inactiveCleanupMaxLevel,
+        time: getConfig().inactiveCleanupTime,
+        last: state.lastCleanup ?? null,
+      }, state: snapshot() })
+      return
+    }
+
+    // ── AI 设置 ──────────────────────────────────────────────────────────
+    if (url.pathname === '/api/ai') {
+      const patch = {}
+      if (typeof body.provider === 'string') patch.aiProvider = body.provider.trim()
+      if (typeof body.baseUrl === 'string') patch.aiBaseUrl = body.baseUrl.trim()
+      if (typeof body.model === 'string') patch.aiModel = body.model.trim()
+      if (typeof body.apiKey === 'string' && body.apiKey.length > 0) patch.aiApiKey = body.apiKey.trim()
+      if (body.clearApiKey === true) patch.aiApiKey = ''
+      if (typeof body.persona === 'string') patch.aiPersona = body.persona.slice(0, 2000)
+      if (typeof body.privateChatEnabled === 'boolean') patch.privateChatEnabled = body.privateChatEnabled
+      if (Object.keys(patch).length > 0) saveConfigPatch(patch)
+      const config = getConfig()
+      json(res, 200, { ok: true, ai: {
+        provider: config.aiProvider,
+        baseUrl: config.aiBaseUrl,
+        model: config.aiModel,
+        hasApiKey: String(config.aiApiKey ?? '').length > 0,
+        persona: config.aiPersona,
+        privateChatEnabled: config.privateChatEnabled !== false,
+      }, state: snapshot() })
+      return
+    }
+
+    // ── 自主发言设置 ─────────────────────────────────────────────────────
+    if (url.pathname === '/api/auto-talk') {
+      const patch = {}
+      if (body.intervalMinutes !== undefined) patch.autoIntervalMinutes = Math.max(5, Math.min(1440, Number(body.intervalMinutes) || 120))
+      if (typeof body.topics === 'string') patch.autoTopics = body.topics.slice(0, 2000)
+      if (body.quietHoursEnabled !== undefined) patch.quietHoursEnabled = body.quietHoursEnabled === true
+      if (typeof body.quietStart === 'string') patch.quietHoursStart = body.quietHoursStart
+      if (typeof body.quietEnd === 'string') patch.quietHoursEnd = body.quietHoursEnd
+      if (body.dailyLimit !== undefined) patch.dailyLimit = Math.max(0, Math.min(1000, Number(body.dailyLimit) || 0))
+      if (Object.keys(patch).length > 0) saveConfigPatch(patch)
+      if (body.runNow === true) {
+        const result = await runAutoTalk()
+        json(res, 200, { ok: true, result, state: snapshot() })
+        return
+      }
+      const config = getConfig()
+      json(res, 200, { ok: true, autoTalk: {
+        intervalMinutes: config.autoIntervalMinutes,
+        topics: config.autoTopics,
+        quietHoursEnabled: config.quietHoursEnabled === true,
+        quietStart: config.quietHoursStart,
+        quietEnd: config.quietHoursEnd,
+        dailyLimit: config.dailyLimit,
+        lastAt: state.lastAutoTalkAt ?? 0,
+        quietNow: isQuietHours(),
+      }, state: snapshot() })
+      return
+    }
+
+    // ── 公网地址 ─────────────────────────────────────────────────────────
+    if (url.pathname === '/api/public-url') {
+      if (typeof body.url === 'string') saveConfigPatch({ publicBaseUrl: body.url.trim().slice(0, 200) })
+      json(res, 200, { ok: true, publicBaseUrl: String(getConfig().publicBaseUrl ?? ''), state: snapshot() })
+      return
+    }
+
+    // ── 群功能绑定（账号维度隔离的违禁词） ───────────────────────────────
+    if (url.pathname === '/api/moderation-scope') {
+      if (Array.isArray(body.groups)) {
+        state.moderation = { ...state.moderation, groups: body.groups.map((item) => String(item ?? '')).filter(Boolean).slice(0, 100) }
+        persistNow()
+      }
+      json(res, 200, { ok: true, groups: state.moderation?.groups ?? [], state: snapshot() })
+      return
+    }
+
+    // ── 违规次数清零 ─────────────────────────────────────────────────────
+    if (url.pathname === '/api/moderation-reset') {
+      if (typeof body.key === 'string' && body.key.length > 0) delete state.moderationStrikes[body.key]
+      else state.moderationStrikes = {}
+      persistNow()
+      json(res, 200, { ok: true, state: snapshot() })
       return
     }
 
