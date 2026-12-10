@@ -203,8 +203,23 @@ button.danger{background:var(--err);color:#fff}
       <div class="muted">直接以机器人身份在群里发一条文字；也可以输入主题让 DeepSeek 代写后再发送。</div>
       <div class="split"></div>
       <label class="muted">群<select id="sendGroup"></select></label>
+      <label class="muted" style="display:block;margin-top:8px">@ 成员（可选）<select id="sendMention"><option value="">不 @ 成员</option></select></label>
       <label class="field muted" style="display:block;margin-top:8px">文字<input id="sendText" placeholder="想让它说什么"></label>
       <div class="row" style="margin-top:10px"><button class="sm" id="sendBtn">发送</button></div>
+      <div class="split"></div>
+      <div class="muted">发图片 / 视频 / 语音 / 文件（填直链 URL，或选本地文件）</div>
+      <div class="row" style="margin-top:8px">
+        <select id="mediaType" style="max-width:110px">
+          <option value="1">图片</option>
+          <option value="2">视频</option>
+          <option value="3">语音</option>
+          <option value="4">文件</option>
+        </select>
+        <input id="mediaUrl" placeholder="https://...（直链）" style="flex:1 1 240px">
+      </div>
+      <input type="file" id="mediaFile" style="margin-top:8px">
+      <div class="muted" id="mediaHint">未选择本地文件（选了就优先发本地文件）</div>
+      <div class="row" style="margin-top:8px"><button class="sm" id="mediaSendBtn">发送媒体</button></div>
       <div class="split"></div>
       <div class="row">
         <input id="genTopic" placeholder="主题，例如：周一上班好困" style="flex:1 1 240px">
@@ -478,6 +493,7 @@ function renderGroups() {
         + '</td>'
         + '<td><label class="check"><input type="checkbox" data-toggle="' + esc(group.accountId) + '|' + esc(group.groupOpenid) + '" ' + (group.starEnabled ? 'checked' : '') + '> ' + (group.starEnabled ? '已开启' : '关闭') + '</label></td>'
         + '<td><button class="sm" data-save-group="' + esc(group.accountId) + '|' + esc(group.groupOpenid) + '">保存</button>'
+        + ' <button class="ghost sm" data-sync-members="' + esc(group.accountId) + '|' + esc(group.groupOpenid) + '">同步成员</button>'
         + ' <button class="ghost sm" data-remove-group="' + esc(group.accountId) + '|' + esc(group.groupOpenid) + '">移除</button></td>'
         + '</tr>'
       );
@@ -528,7 +544,8 @@ function renderLogs() {
 }
 var FEATURES = [
   ['qa', '问答库'], ['welcome', '入群欢迎'], ['joinStar', 'Star 审核'],
-  ['joinAnswer', '问答自动通过'], ['joinLevel', '等级自动同意'], ['moderation', '违禁词'], ['announce', '定时公告']
+  ['joinAnswer', '问答自动通过'], ['joinLevel', '等级自动同意'], ['moderation', '违禁词'],
+  ['announce', '定时公告'], ['checkin', '签到']
 ];
 function renderJoin() {
   if (!state) return;
@@ -735,6 +752,20 @@ document.addEventListener('click', function (event) {
         starEnabled: toggleInput ? toggleInput.checked : false,
       });
     }, '已保存');
+    return;
+  }
+  if (button.dataset.syncMembers) {
+    var key = button.dataset.syncMembers.split('|');
+    button.disabled = true;
+    button.textContent = '同步中…';
+    api('/api/members-sync', { accountId: key[0], groupOpenid: key[1] })
+      .then(function (data) {
+        if (data.ok) toast('已同步 ' + data.count + ' 个成员（' + (data.via === 'onebot' ? 'OneBot' : '官方接口') + '）', true);
+        else toast(data.error || '同步失败', false);
+        if (data.state) { state = data.state; render(); }
+      })
+      .catch(function (e) { toast(e.message, false); })
+      .then(function () { button.disabled = false; button.textContent = '同步成员'; });
     return;
   }
   if (button.dataset.removeGroup) {
@@ -1029,10 +1060,71 @@ $('sendBtn').onclick = function () {
   if (!item) { toast('先选一个群', false); return; }
   if (!text) { toast('文字不能为空', false); return; }
   act(function () {
-    return api('/api/send', { accountId: item.account.id, groupOpenid: item.group.groupOpenid, text: text });
+    return api('/api/send', {
+      accountId: item.account.id, groupOpenid: item.group.groupOpenid,
+      text: text, mention: $('sendMention') ? $('sendMention').value || '' : '',
+    });
   }, '已发送');
   $('sendText').value = '';
 };
+// 本地文件 → base64（发给后端上传）
+var mediaPayload = null;
+$('mediaFile').onchange = function (event) {
+  var file = event.target.files && event.target.files[0];
+  if (!file) { mediaPayload = null; $('mediaHint').textContent = '未选择本地文件'; return; }
+  if (file.size > 8 * 1024 * 1024) {
+    toast('文件太大（超过 8MB）', false);
+    event.target.value = '';
+    mediaPayload = null;
+    $('mediaHint').textContent = '未选择本地文件';
+    return;
+  }
+  var reader = new FileReader();
+  reader.onload = function () {
+    mediaPayload = { data: String(reader.result || ''), name: file.name };
+    $('mediaHint').textContent = '已选：' + file.name + '（' + (file.size / 1024).toFixed(0) + ' KB）';
+  };
+  reader.onerror = function () { toast('读取文件失败', false); };
+  reader.readAsDataURL(file);
+};
+$('mediaSendBtn').onclick = function () {
+  var item = selectedGroup('sendGroup');
+  if (!item) { toast('先选一个群', false); return; }
+  var url = $('mediaUrl').value.trim();
+  if (!mediaPayload && !url) { toast('填一个直链，或选一个本地文件', false); return; }
+  act(function () {
+    return api('/api/send', {
+      accountId: item.account.id, groupOpenid: item.group.groupOpenid,
+      mediaType: Number($('mediaType').value) || 1,
+      mediaUrl: mediaPayload ? '' : url,
+      mediaData: mediaPayload ? mediaPayload.data : '',
+      mediaName: mediaPayload ? mediaPayload.name : '',
+    });
+  }, '媒体已发送');
+  mediaPayload = null;
+  $('mediaUrl').value = '';
+  $('mediaFile').value = '';
+  $('mediaHint').textContent = '未选择本地文件';
+};
+// @ 成员下拉：选群后拉该群成员
+function loadSendMentions() {
+  var item = selectedGroup('sendGroup');
+  var select = $('sendMention');
+  if (!item || !select) return;
+  select.innerHTML = '<option value="">不 @ 成员</option>';
+  api('/api/members', { accountId: item.account.id, groupOpenid: item.group.groupOpenid })
+    .then(function (data) {
+      (data.members || []).forEach(function (m) {
+        if (!m.openid) return;
+        var option = document.createElement('option');
+        option.value = m.openid;
+        option.textContent = '@' + (m.name || m.nickname || m.openid.slice(-6))
+          + (m.role && m.role !== 'member' ? '（' + m.role + '）' : '');
+        select.appendChild(option);
+      });
+    }).catch(function () { /* 没同步过成员就只显示空 */ });
+}
+$('sendGroup').onchange = loadSendMentions;
 $('genBtn').onclick = function () {
   var item = selectedGroup('sendGroup');
   if (!item) { toast('先选一个群', false); return; }
