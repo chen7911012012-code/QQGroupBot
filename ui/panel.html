@@ -246,8 +246,11 @@ button.danger{background:var(--err);color:#fff}
         <span class="badge" id="updateBadge">—</span>
         <button class="ghost sm" id="updateCheckBtn">检查更新</button>
         <button class="sm" id="updateBtn">立即更新</button>
+        <button class="ghost sm" id="updateRetryBtn" style="display:none">重新下载</button>
+        <button class="ghost sm" id="updateGithubBtn" style="display:none">去 GitHub 下载</button>
       </div>
       <div class="muted" id="updateNotes" style="margin-top:10px"></div>
+      <div class="muted" id="updateError" style="margin-top:6px;color:var(--err)"></div>
     </div>
     <div class="card">
       <h2>OneBot 自动适配（仅应用程序）</h2>
@@ -892,22 +895,42 @@ $('genSendBtn').onclick = function () {
         .then(function () { toast('已代写并发送', true); });
     }).catch(function (e) { $('genOut').textContent = e.message; });
 };
+var UPDATE_URL = 'https://github.com/chen7911012012-code/QQGroupBot/releases';
+function applyUpdateResult(r) {
+  r = r || {};
+  $('latestVer').textContent = r.latest || '—';
+  $('updateBadge').textContent = r.hasUpdate ? (r.path ? '已下载，可安装' : '有新版本') : '已是最新';
+  $('updateNotes').textContent = r.notes || '';
+  $('updateError').textContent = r.error || '';
+  if (r.url) UPDATE_URL = r.url;
+  // 有更新但没下载成功：给出「重新下载」和「去 GitHub 下载」
+  var failed = r.hasUpdate && !r.path;
+  $('updateRetryBtn').style.display = failed ? '' : 'none';
+  $('updateGithubBtn').style.display = failed ? '' : 'none';
+}
 $('updateCheckBtn').onclick = function () {
+  $('updateBadge').textContent = '检查中…';
   api('/api/update', { action: 'check' }).then(function (data) {
-    var r = data.result || data.update || data;
-    $('latestVer').textContent = r.latest || '—';
-    $('updateBadge').textContent = r.hasUpdate ? '有新版本' : '已是最新';
-    $('updateNotes').textContent = r.notes || r.url || '';
+    applyUpdateResult(data.result || data.update || data);
   }).catch(function () {
     $('latestVer').textContent = '—';
     $('updateBadge').textContent = '接口未就绪';
   });
 };
 $('updateBtn').onclick = function () {
+  $('updateBadge').textContent = '下载中…';
+  $('updateError').textContent = '';
   api('/api/update', { action: 'update' }).then(function (data) {
+    applyUpdateResult(data.result || data.update || data);
     var r = data.result || data.update || data;
-    toast(r.message || r.notes || '已触发更新', true);
-  }).catch(function () { /* 404 或未实现：静默 */ });
+    if (r.path) toast('已下载更新包，关闭程序后重新打开即可安装', true);
+    else if (r.error) toast('下载没成功，可以重试或去 GitHub 下载', false);
+    else toast('已触发更新', true);
+  }).catch(function (e) { $('updateError').textContent = e.message; });
+};
+$('updateRetryBtn').onclick = function () { $('updateBtn').onclick(); };
+$('updateGithubBtn').onclick = function () {
+  try { window.open(UPDATE_URL, '_blank'); } catch (e) { }
 };
 function refreshOnebot(action) {
   api('/api/onebot', action || { action: 'status' }).then(function (data) {
