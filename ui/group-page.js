@@ -137,6 +137,11 @@ section{display:none}section.on{display:block}
 <div class="toast" id="toast"></div>
 <script>
 var TOKEN = ${JSON.stringify(safe)};
+var BASE = (function () {
+  var path = String(window.location && location.pathname ? location.pathname : '/');
+  var index = path.indexOf('/qqbot');
+  return index >= 0 ? path.slice(0, index + '/qqbot'.length) : '';
+})();
 var data = null;
 function $(id) { return document.getElementById(id); }
 function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]; }); }
@@ -149,6 +154,7 @@ function toast(msg, ok) {
   window.__t = setTimeout(function () { box.style.display = 'none'; }, 2800);
 }
 function api(path, body) {
+  if (path.indexOf('/gapi/') === 0) path = BASE + path;
   return fetch(path + (path.indexOf('?') < 0 ? '?' : '&') + 'token=' + encodeURIComponent(TOKEN), {
     method: body === undefined ? 'GET' : 'POST',
     headers: { 'content-type': 'application/json' },
