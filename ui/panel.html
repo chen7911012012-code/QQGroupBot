@@ -398,11 +398,14 @@ button.danger{background:var(--err);color:#fff}
     </div>
     <div class="card">
       <h2>公网地址</h2>
-      <div class="muted">入群验证码图片要 QQ 平台能访问，填一个公网地址（例如 Tailscale Funnel 域名）。</div>
+      <div class="muted">入群验证码图片要 QQ 平台能访问，填一个公网地址（例如 Tailscale Funnel 域名）。程序每次启动会自动把 Funnel 指回本机端口，公网链接不会变。</div>
       <div class="row" style="margin-top:8px">
-        <input id="publicUrl" placeholder="https://xxx.ts.net" style="flex:1 1 260px">
+        <input id="publicUrl" placeholder="https://xxx.ts.net:8444" style="flex:1 1 240px">
+        <label class="muted" style="max-width:110px">Funnel 端口<input id="funnelPort" type="number" min="1" max="65535"></label>
         <button class="sm" id="publicUrlSave">保存</button>
+        <button class="ghost sm" id="funnelRepair">修复公网地址</button>
       </div>
+      <div class="muted" id="funnelHint" style="margin-top:8px"></div>
     </div>
   </section>
 
@@ -890,6 +893,11 @@ function renderTools() {
     ? '上次执行：' + new Date(cl.last.at).toLocaleString('zh-CN', { hour12: false }) + '，移出 ' + (cl.last.removed || 0) + ' 人'
     : '还没执行过';
   if (document.activeElement !== $('publicUrl')) $('publicUrl').value = state.publicBaseUrl || '';
+  var fn = state.funnel || {};
+  if (document.activeElement !== $('funnelPort')) $('funnelPort').value = fn.port || 8444;
+  $('funnelHint').textContent = fn.ok
+    ? ('公网地址正常（funnel ' + (fn.port || 8444) + ' → 本机端口，重启后自动修复）')
+    : ('公网地址异常：' + (fn.lastError || '未知'));
 }
 function render() {
   renderStats();
@@ -1305,7 +1313,20 @@ $('permBtn').onclick = function () {
     }).catch(function (e) { $('permList').innerHTML = '<li>' + esc(e.message) + '</li>'; });
 };
 $('publicUrlSave').onclick = function () {
-  act(function () { return api('/api/public-url', { url: $('publicUrl').value.trim() }); }, '公网地址已保存');
+  act(function () {
+    return api('/api/public-url', { url: $('publicUrl').value.trim(), funnelPort: Number($('funnelPort').value) || 8444 });
+  }, '公网地址已保存');
+};
+$('funnelRepair').onclick = function () {
+  $('funnelHint').textContent = '修复中…';
+  api('/api/public-url', { repair: true })
+    .then(function (data) {
+      $('funnelHint').textContent = data.funnelOk
+        ? '公网地址正常：funnel ' + data.funnelPort + ' → 本机端口'
+        : '修复失败：' + data.funnelError;
+      toast(data.funnelOk ? '公网地址已修好' : '修复失败', data.funnelOk);
+      if (data.state) { state = data.state; render(); }
+    }).catch(function (e) { $('funnelHint').textContent = e.message; });
 };
 document.addEventListener('click', function (event) {
   var button = event.target.closest('button');
