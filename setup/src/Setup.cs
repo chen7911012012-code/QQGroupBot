@@ -1,4 +1,4 @@
-﻿// QQ Star Bot setup / uninstaller (C# 5 only)
+﻿// QQ群管机器人 setup / uninstaller (C# 5 only)
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -14,9 +14,9 @@ namespace QQStarBotSetup
 {
     internal static class Program
     {
-        internal const string AppName = "QQ Star Bot";
+        internal const string AppName = "QQ群管机器人";
         internal const string Version = "1.0.0";
-        internal const string Publisher = "QQ Star Bot";
+        internal const string Publisher = "QQ群管机器人";
         internal const string RegKey = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\QQStarBot";
         internal const string MagicName = "QQSTARPAYLOAD1";
 
@@ -60,11 +60,11 @@ namespace QQStarBotSetup
                                  string.Equals(a, "/help", StringComparison.OrdinalIgnoreCase))
                         {
                             MessageBox.Show(
-                                "QQ Star Bot 安装程序\r\n\r\n" +
+                                "QQ群管机器人 安装程序\r\n\r\n" +
                                 "  双击运行        显示安装向导\r\n" +
                                 "  /silent /dir:DIR  静默安装到指定目录\r\n" +
-                                "  /uninstall      卸载 QQ Star Bot",
-                                "QQ Star Bot", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                                "  /uninstall      卸载 QQ群管机器人",
+                                "QQ群管机器人", MessageBoxButtons.OK, MessageBoxIcon.Information);
                             return 0;
                         }
                     }
@@ -106,7 +106,7 @@ namespace QQStarBotSetup
             {
                 try
                 {
-                    MessageBox.Show("安装程序发生严重错误：\r\n" + ex.Message, "QQ Star Bot",
+                    MessageBox.Show("安装程序发生严重错误：\r\n" + ex.Message, "QQ群管机器人",
                         MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
                 catch (Exception)
@@ -816,7 +816,7 @@ namespace QQStarBotSetup
         public WizardForm()
         {
             _self = Application.ExecutablePath;
-            this.Text = "QQ Star Bot 安装程序";
+            this.Text = "QQ群管机器人 安装程序";
             this.ClientSize = new Size(560, 340);
             this.FormBorderStyle = FormBorderStyle.FixedSingle;
             this.MaximizeBox = false;
@@ -860,7 +860,7 @@ namespace QQStarBotSetup
             _pageWelcome.Controls.Add(ver);
 
             Label desc = new Label();
-            desc.Text = "此向导将把 QQ Star Bot 安装到你的用户目录，无需管理员权限。\r\n" +
+            desc.Text = "此向导将把 QQ群管机器人 安装到你的用户目录，无需管理员权限。\r\n" +
                         "安装后将创建桌面和开始菜单快捷方式，并可在\"程序和功能\"中卸载。";
             desc.Location = new Point(22, 84);
             desc.Size = new Size(510, 44);
@@ -923,7 +923,7 @@ namespace QQStarBotSetup
 
             Label dBody = new Label();
             dBody.Name = "doneBody";
-            dBody.Text = "QQ Star Bot 已安装。\r\n\r\n桌面与开始菜单已创建快捷方式，可随时在\"程序和功能\"中卸载。";
+            dBody.Text = "QQ群管机器人 已安装。\r\n\r\n桌面与开始菜单已创建快捷方式，可随时在\"程序和功能\"中卸载。";
             dBody.Location = new Point(22, 60);
             dBody.Size = new Size(514, 76);
             _pageDone.Controls.Add(dBody);
@@ -935,7 +935,7 @@ namespace QQStarBotSetup
             _pageDone.Controls.Add(_donePath);
 
             _runNow = new CheckBox();
-            _runNow.Text = "立即启动 QQ Star Bot";
+            _runNow.Text = "立即启动 QQ群管机器人";
             _runNow.Checked = true;
             _runNow.Location = new Point(22, 186);
             _runNow.Size = new Size(300, 24);
@@ -1003,7 +1003,7 @@ namespace QQStarBotSetup
             {
                 using (FolderBrowserDialog dlg = new FolderBrowserDialog())
                 {
-                    dlg.Description = "选择 QQ Star Bot 的安装目录";
+                    dlg.Description = "选择 QQ群管机器人 的安装目录";
                     dlg.SelectedPath = _pathBox.Text;
                     dlg.ShowNewFolderButton = true;
                     if (dlg.ShowDialog(this) == DialogResult.OK)
@@ -1203,7 +1203,7 @@ namespace QQStarBotSetup
                 catch (Exception ex)
                 {
                     SilentLog.Write("启动失败：" + ex.Message);
-                    MessageBox.Show("启动 QQ Star Bot 失败：" + ex.Message, Program.AppName,
+                    MessageBox.Show("启动 QQ群管机器人 失败：" + ex.Message, Program.AppName,
                         MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }
             }
