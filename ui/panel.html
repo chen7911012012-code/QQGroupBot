@@ -139,6 +139,20 @@ button.danger{background:var(--err);color:#fff}
       </div>
       <div class="row" style="margin-top:12px"><button class="sm" id="modSave">保存违禁词设置</button></div>
     </div>
+    <div class="card">
+      <h2>撤回消息</h2>
+      <div class="muted">官方接口只能撤回机器人自己发的消息。要撤回别人的消息需要 NapCat/LLBot 的 OneBot 连接。撤回失败时这里只显示平台给的原因。</div>
+      <div class="split"></div>
+      <label class="muted">群<select id="recallGroup"></select></label>
+      <label class="field muted" style="display:block;margin-top:8px">消息 id<input id="recallId" placeholder="message_id（留空则撤回该群最近一条机器人消息）"></label>
+      <div class="row" style="margin-top:10px"><button class="sm" id="recallBtn">撤回</button></div>
+      <div class="muted" id="recallResult" style="margin-top:8px"></div>
+    </div>
+    <div class="card">
+      <h2>违规记录</h2>
+      <ul class="list" id="modEvents"></ul>
+      <div class="muted" id="modEventsEmpty">还没有记录</div>
+    </div>
   </section>
 
   <section id="tab-ann">
@@ -558,6 +572,21 @@ function renderModeration() {
   $('modMuteAfter').value = m.muteAfter == null ? 2 : m.muteAfter;
   $('modKickAfter').value = m.kickAfter == null ? 3 : m.kickAfter;
   $('modMuteMinutes').value = m.muteMinutes || 10;
+  groupOptions($('recallGroup'), '选择群…');
+  var events = state.moderationEvents || [];
+  $('modEvents').innerHTML = events.map(function (item) {
+    var detail = [];
+    if (item.recalled) detail.push('已撤回');
+    if (item.recallError) detail.push('撤回失败：' + item.recallError);
+    if (item.word) detail.push('命中「' + item.word + '」');
+    if (item.strikes) detail.push('第 ' + item.strikes + ' 次');
+    if (item.penalty) detail.push(item.penalty);
+    return '<li><span class="badge ' + (item.recalled ? 'warn' : 'err') + '">'
+      + (item.recalled ? '已撤回' : '撤回失败') + '</span> '
+      + esc(item.name || item.memberOpenid || '') + ' · ' + esc((item.accountName || '') + ' ' + (item.groupOpenid || '').slice(-6))
+      + '<div class="muted">' + esc(detail.join(' · ')) + ' · ' + esc(new Date(item.at).toLocaleString('zh-CN', { hour12: false })) + '</div></li>';
+  }).join('');
+  $('modEventsEmpty').style.display = events.length ? 'none' : 'block';
 }
 function renderAnnouncements() {
   if (!state) return;
@@ -845,6 +874,24 @@ $('modSave').onclick = function () {
       muteMinutes: Number($('modMuteMinutes').value) || 10
     });
   }, '违禁词设置已保存');
+};
+$('recallBtn').onclick = function () {
+  var item = selectedGroup('recallGroup');
+  if (!item) { toast('先选一个群', false); return; }
+  var mid = $('recallId').value.trim();
+  $('recallResult').textContent = '撤回中…';
+  api('/api/recall', { accountId: item.account.id, groupOpenid: item.group.groupOpenid, messageId: mid })
+    .then(function (data) {
+      if (data && data.recalled) {
+        $('recallResult').textContent = '已撤回消息 ' + (data.messageId || mid);
+        toast('已撤回', true);
+      } else {
+        $('recallResult').textContent = '撤回失败：' + ((data && data.error) || '未知原因');
+        toast('撤回失败', false);
+      }
+      if (data && data.state) { state = data.state; render(); }
+    })
+    .catch(function (e) { $('recallResult').textContent = '撤回失败：' + e.message; });
 };
 $('annAdd').onclick = function () {
   var item = selectedGroup('annGroup');
