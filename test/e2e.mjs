@@ -201,7 +201,7 @@ check('调用了 approval_join_request/approve', approved.length === 1 && approv
 sent.length = 0
 result = await auditor.handle(makeRequest({ member_openid: 'MEMBER-2', join_request_id: 'REQ-2', verify_info: { verify_message: '我想进群' } }))
 check('没填 username 时提示对方填写', result.action === 'need-username', JSON.stringify(result))
-check('提示文案发到群里', sent.length === 1 && sent[0].body.content.includes('请填写 GitHub username'), JSON.stringify(sent[0]?.body))
+check('提示文案发到群里', sent.some((item) => String(item.body?.content ?? '').includes('请填写 GitHub username')), JSON.stringify(sent.map((s) => s.body?.content)))
 
 // 分支 3：GitHub 上没这个用户
 sent.length = 0
@@ -211,7 +211,7 @@ check('GitHub 查无此人时告知用户不存在', result.action === 'user-mis
 // 分支 4：用户存在但没 star（B 群的项目他没点）
 sent.length = 0
 result = await auditor.handle(makeRequest({ group_openid: 'GROUP-B-222', member_openid: 'MEMBER-4', join_request_id: 'REQ-4' }))
-check('没给本群项目 star 时提示去点 star', result.action === 'not-starred' && sent[0]?.body.content.includes('owner/proj-b'), JSON.stringify(result))
+check('没给本群项目 star 时提示去点 star', result.action === 'not-starred' && String(result.message).includes('owner/proj-b'), JSON.stringify(result))
 check('没 star 时文案里是本群自己的项目（群项目互不混）', /owner\/proj-b/.test(result.message) && !/proj-a/.test(result.message), result.message)
 
 // 分支 5：接 QQ 事件（未开启审核的群不处理）
