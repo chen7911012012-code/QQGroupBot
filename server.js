@@ -10,6 +10,7 @@
 
 import { createServer } from 'node:http'
 import { readFileSync } from 'node:fs'
+import { networkInterfaces } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -22,6 +23,7 @@ import { JoinAuditor, renderTemplate } from './lib/audit.js'
 import { parseRepo, extractUsername } from './lib/github.js'
 import { createUpdater } from './lib/update.js'
 import { OneBotManager } from './lib/onebot.js'
+import { createCode, renderCodeImage } from './lib/verify-image.js'
 
 const APP_DIR = dirname(fileURLToPath(import.meta.url))
 const VERSION = (() => {
@@ -226,15 +228,7 @@ function logEntry(entry) {
 async function safeSend(bot, groupOpenid, text, kind) {
   try {
     const result = await bot.sendGroupText(groupOpenid, text)
-    // 记住最近一条自己发的消息 id：引用撤回失败时可以用它当兜底
-    const messageId = String(result?.id ?? '')
-    if (messageId.length > 0) {
-      const key = groupKey(bot.id, groupOpenid)
-      state.lastSentMessageId[key] = messageId
-      if (Object.keys(state.lastSentMessageId).length > 500) {
-        state.lastSentMessageId = Object.fromEntries(Object.entries(state.lastSentMessageId).slice(-500))
-      }
-    }
+    rememberSentMessage(bot.id, groupOpenid, result)
     logEntry({ accountId: bot.id, accountName: bot.name, groupOpenid, text, level: 'info', kind })
     return true
   } catch (error) {
@@ -251,16 +245,16 @@ async function handleMemberAdd({ accountId, data }) {
   if (groupOpenid.length === 0) return
   const bot = bots.get(accountId)
   if (bot === null) return
-  const qqLevel = Number(data?.qq_level ?? data?.qqLevel ?? 0) || 0
+  const memberName = String(data?.username ?? data?.member_nickname ?? memberOpenid)
+
+  // 入群人机验证：开启的群先把人拦住，验证通过才算真正进群
   if (memberOpenid.length > 0) {
-    state.pendingJoins.push({
-      id: `pj-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-      accountId, groupOpenid, memberOpenid,
-      joinRequestId: '', username: String(data?.username ?? ''), qqLevel,
-      at: new Date().toISOString(),
+    const verifying = await handleJoinVerify({
+      accountId, bot, groupOpenid, memberOpenid, memberName,
     })
-    if (state.pendingJoins.length > 100) state.pendingJoins = state.pendingJoins.slice(-100)
+    if (verifying) return
   }
+
   if (isFeatureOn(accountId, groupOpenid, 'welcome')) {
     const rule = state.groupWelcomes[groupKey(accountId, groupOpenid)]
     const text = String(rule?.text ?? '').trim()
@@ -315,6 +309,25 @@ async function selfCheck() {
     : '未启用违禁词检测', 'optional', '在「违禁词」里勾选启用并填词库')
   add('定时公告', Array.isArray(state.announcements) && state.announcements.length > 0,
     `${Array.isArray(state.announcements) ? state.announcements.length : 0} 条公告`, 'optional', '在「定时公告」里添加')
+  add('签到', Object.values(state.groupFeatures ?? {}).some((f) => f?.checkin === true),
+    Object.values(state.groupFeatures ?? {}).some((f) => f?.checkin === true) ? '已在部分群开启' : '没有群开启签到',
+    'optional', '在「入群设置」的群功能开关里勾选「签到」')
+  add('自动撤回（链接/脏话/违规内容）',
+    Object.values(state.groupFeatures ?? {}).some((f) => f?.linkFilter || f?.abuseFilter || f?.contentFilter),
+    Object.values(state.groupFeatures ?? {}).some((f) => f?.linkFilter || f?.abuseFilter || f?.contentFilter)
+      ? '已在部分群开启'
+      : '没有群开启（链接/脏话/违规内容）', 'optional', '在群功能开关里勾选对应项')
+  add('入群人机验证', Object.values(state.groupFeatures ?? {}).some((f) => f?.joinVerify === true),
+    Object.values(state.groupFeatures ?? {}).some((f) => f?.joinVerify === true) ? '已在部分群开启' : '没有群开启',
+    'optional', '在群功能开关里勾选「入群人机验证」')
+  const publicBase = String(config.publicBaseUrl ?? '').trim()
+  add('验证码图片可被平台拉取', publicBase.length > 0, publicBase.length > 0
+    ? `公网地址：${publicBase}`
+    : '没配公网地址，验证码图可能拉不到（只影响入群验证）', 'optional', '在系统设置里填一个公网地址（如 Tailscale Funnel 域名）')
+  const withMembers = state.groups.filter((g) => Array.isArray(g.memberList) && g.memberList.length > 0)
+  add('群成员名单', withMembers.length > 0, withMembers.length > 0
+    ? `${withMembers.length} 个群已同步成员`
+    : '还没同步过群成员（全员禁言需要它）', 'optional', '在「群与项目」里点「同步成员」')
 
   // 4. 撤回能力
   const officialRecall = connected.length > 0
@@ -356,6 +369,337 @@ async function selfCheck() {
       optionalFailed: items.filter((item) => item.level !== 'required' && item.ok !== true).length,
     },
     items,
+  }
+}
+
+// ── 自动撤回：链接 / 脏话 / 违规内容（可分别开关） ─────────────────────
+const LINK_PATTERN = /(?:https?:\/\/|www\.)[^\s<>]+|\b[a-z0-9][a-z0-9-]{0,62}\.(?:com|cn|net|org|top|xyz|cc|tv|io|me|vip|club|shop|site|online|app|link|pro|info|pw|tk|ml|ga|cf|gq|kz|ws)\b(?:\/[^\s<>]*)?/i
+const ABUSE_WORDS = [
+  '傻逼', '傻比', '沙比', '煞笔', '智障', '脑残', '弱智', '脑瘫', '低能', '白痴', '蠢货', '废物',
+  '杂种', '野种', '畜生', '禽兽', '人渣', '败类', '王八蛋', '婊子', '贱人', '神经病',
+  '他妈的', '你妈的', '尼玛', '死全家', '草泥马', '妈卖批', '操你妈', '草你妈', '日你妈', '干你妈',
+]
+const CONTENT_WORDS = [
+  '约炮', '一夜情', '裸聊', '色情', '黄片', '看片', '成人片', '福利姬', '楼凤', '招嫖', '卖淫',
+  '嫖娼', '迷奸', '裸照', '艳照', '外围女', '色情直播', '撸管',
+  '加微信', '加vx', '加v信', 'vx号', '微信号', '加我微信', '扫码进群', '扫码加', '二维码',
+  '电报群', '飞机号', '拉你进群', '加群', '群号', '私域', '引流', '扫码领取',
+  '代刷', '代练', '刷单', '兼职日结', '日赚', '日入过万', '月入过万', '招代理', '微商',
+  '赌场', '下注', '娱乐城', '时时彩', '六合彩', '网赚', '刷赞', '刷粉', '出售账号',
+  '外挂', '开挂', '透视', '自瞄', '锁头', '破解版', '私服', '封号解封', '刷钻',
+  '社工库', '人肉', '查档', '开盒', '定位找人', '手机号查询',
+]
+const PHONE_PATTERN = /(?<!\d)1[3-9]\d{9}(?!\d)/
+
+/**
+ * 检查消息是否触发「自动撤回」类功能（链接 / 脏话 / 违规内容）。
+ * 命中就撤回，并按次数累计处罚（和违禁词共用计数）。
+ */
+async function applyAutoRecall({ accountId, bot, groupOpenid, data, messageId, text, author }) {
+  if (text.length === 0) return false
+  const hits = []
+  if (isFeatureOn(accountId, groupOpenid, 'linkFilter') && LINK_PATTERN.test(text)) hits.push('链接')
+  if (isFeatureOn(accountId, groupOpenid, 'abuseFilter')) {
+    const normalized = String(text).normalize('NFKC').toLowerCase().replace(/\s+/g, '')
+    const word = ABUSE_WORDS.find((item) => normalized.includes(item))
+    if (word) hits.push(`脏话「${word}」`)
+  }
+  if (isFeatureOn(accountId, groupOpenid, 'contentFilter')) {
+    const normalized = String(text).normalize('NFKC').toLowerCase().replace(/\s+/g, '')
+    const word = CONTENT_WORDS.find((item) => normalized.includes(item))
+    if (word) hits.push(`违规内容「${word}」`)
+    else if (PHONE_PATTERN.test(text)) hits.push('手机号')
+  }
+  if (hits.length === 0) return false
+
+  const memberOpenid = String(author?.member_openid ?? '')
+  const name = String(author?.member_nickname ?? author?.username ?? memberOpenid)
+  const result = await recallMessage({
+    bot, accountId, groupOpenid, messageId, via: '', text, memberOpenid,
+  })
+  const recalled = result.recalled === true
+  const detail = `${name}：${recalled ? '已撤回' : `撤回失败：${result.error || '未知原因'}`} · 命中${hits.join('、')}`
+  logEntry({
+    accountId, accountName: bot.name, groupOpenid, memberOpenid,
+    text: detail, level: recalled ? 'warn' : 'error', kind: 'auto-recall',
+  })
+  state.moderationEvents.push({
+    at: new Date().toISOString(), accountId, accountName: bot.name, groupOpenid,
+    memberOpenid, name, word: hits.join('、'), strikes: 0, recalled,
+    recallError: recalled ? '' : String(result.error ?? ''), penalty: '',
+  })
+  if (state.moderationEvents.length > 200) state.moderationEvents = state.moderationEvents.slice(-200)
+  persist()
+  broadcast()
+  return true
+}
+
+// ── 入群人机验证 ──────────────────────────────────────────────────────
+/**
+ * 开启「入群人机验证」的群，新成员进群后会被 @ 并收到一张验证码图，
+ * 2 分钟内 @机器人 回复正确验证码就放行；超时或错 2 次按失败处理（踢出/禁言）。
+ *
+ * 图片要能被 QQ 平台拉取：本服务用 /verify/<id>.png 提供（不带 token，文件名是随机 id）。
+ */
+const verifications = new Map()   // id → { code, at, members:Set, groupOpenid }
+const VERIFY_TTL_MS = 2 * 60_000
+const VERIFY_MAX_FAIL = 2
+
+function startVerification(accountId, groupOpenid, memberOpenid, memberName) {
+  const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
+  const code = createCode(6)
+  const entry = {
+    id,
+    code,
+    accountId,
+    groupOpenid,
+    memberOpenid,
+    memberName,
+    at: Date.now(),
+    failures: 0,
+    sent: false,
+  }
+  verifications.set(id, entry)
+  // 过期清理
+  setTimeout(() => {
+    if (verifications.has(id)) {
+      verifications.delete(id)
+      logger.info(`验证码过期：${memberName || memberOpenid}`)
+    }
+  }, VERIFY_TTL_MS).unref?.()
+  return entry
+}
+
+/** 验证图地址（平台要能访问，所以用配置里的公网地址，没有就用局域网）。 */
+function verifyImageUrl(id) {
+  const config = getConfig()
+  const base = String(config.publicBaseUrl ?? '').trim()
+  if (base.length > 0) return `${base.replace(/\/+$/, '')}/verify/${id}.png`
+  // 没配公网地址：用局域网 IP（QQ 平台通常拉不到，但本地测试可用）
+  const port = config.port
+  for (const entries of Object.values(networkInterfaces())) {
+    for (const entry of entries ?? []) {
+      if (entry.family === 'IPv4' && entry.internal === false) {
+        return `http://${entry.address}:${port}/verify/${id}.png`
+      }
+    }
+  }
+  return `http://127.0.0.1:${port}/verify/${id}.png`
+}
+
+/**
+ * 处理入群验证：新成员进群 → 发验证码。
+ * 返回 true 表示这条入群事件已被验证流程接管（不再走欢迎流程）。
+ */
+async function handleJoinVerify({ accountId, bot, groupOpenid, memberOpenid, memberName }) {
+  if (!isFeatureOn(accountId, groupOpenid, 'joinVerify')) return false
+  const entry = startVerification(accountId, groupOpenid, memberOpenid, memberName)
+  const url = verifyImageUrl(entry.id)
+  const text = [
+    `欢迎 ${memberName || '新成员'} 进群！`,
+    `请在 2 分钟内 @我 回复图片里的 6 位验证码（答错 2 次会被移出）。`,
+  ].join('\n')
+  try {
+    await bot.sendGroupRich(groupOpenid, text, { url, width: 320, height: 128, alt: '验证码', mention: memberOpenid })
+    entry.sent = true
+  } catch (error) {
+    logger.warn(`发验证码失败：${error instanceof Error ? error.message : String(error)}`)
+    // 发不出去就不卡人，直接放行
+    verifications.delete(entry.id)
+    return false
+  }
+  logEntry({
+    accountId, accountName: bot.name, groupOpenid, memberOpenid,
+    text: `已向 ${memberName || memberOpenid} 发验证码（2 分钟内有效）`, level: 'info', kind: 'join-verify',
+  })
+  persist()
+  broadcast()
+  return true
+}
+
+/** 检查群消息是不是在回复验证码。返回 true 表示已处理。 */
+async function tryVerifyCode({ accountId, bot, groupOpenid, data, text }) {
+  const memberOpenid = String(data?.author?.member_openid ?? '')
+  if (memberOpenid.length === 0) return false
+  const entry = [...verifications.values()].find((item) => item.accountId === accountId
+    && item.groupOpenid === groupOpenid && item.memberOpenid === memberOpenid)
+  if (entry === undefined) return false
+  const answer = String(text ?? '').replace(/\D/g, '')
+  if (answer.length === 0) return false
+  const name = entry.memberName || memberOpenid
+  if (answer === entry.code) {
+    verifications.delete(entry.id)
+    await safeSend(bot, groupOpenid, `验证通过，欢迎加入！`, 'join-verify')
+    logEntry({
+      accountId, accountName: bot.name, groupOpenid, memberOpenid,
+      text: `${name} 验证通过`, level: 'info', kind: 'join-verify',
+    })
+    persist()
+    broadcast()
+    return true
+  }
+  entry.failures += 1
+  if (entry.failures >= VERIFY_MAX_FAIL) {
+    verifications.delete(entry.id)
+    const action = String(getConfig().joinVerifyFailAction ?? 'kick')
+    try {
+      if (action === 'mute') {
+        const minutes = Number(getConfig().joinVerifyMuteMinutes) || 60
+        await bot.muteMember(groupOpenid, memberOpenid, minutes)
+        await safeSend(bot, groupOpenid, `${name} 验证失败 ${entry.failures} 次，已禁言 ${minutes} 分钟。`, 'join-verify')
+      } else {
+        await bot.kickMember(groupOpenid, memberOpenid)
+        await safeSend(bot, groupOpenid, `${name} 验证失败 ${entry.failures} 次，已移出群聊。`, 'join-verify')
+      }
+    } catch (error) {
+      logger.warn(`验证失败处理失败：${error instanceof Error ? error.message : String(error)}`)
+    }
+    logEntry({
+      accountId, accountName: bot.name, groupOpenid, memberOpenid,
+      text: `${name} 验证失败 ${entry.failures} 次，已${action === 'mute' ? '禁言' : '移出'}`,
+      level: 'warn', kind: 'join-verify',
+    })
+  } else {
+    await safeSend(bot, groupOpenid, `验证码不对，请再试一次（还可以错 ${VERIFY_MAX_FAIL - entry.failures} 次）。`, 'join-verify')
+  }
+  persist()
+  broadcast()
+  return true
+}
+
+// ── 签到 ──────────────────────────────────────────────────────────────
+const CHECKIN_BLESSINGS = [
+  '今天的小幸运会自己找上门。', '保持心情，事情会顺起来。', '遇到的人都很好说话。', '会收到一条让你笑出来的消息。',
+  '适合做一件拖了很久的小事。', '今天的运气偏财运，别乱花钱。', '有人正在默默惦记你。', '睡个好觉，明天更好。',
+  '想通一件事，会轻松很多。', '适合出门走走，会有小惊喜。',
+]
+
+function checkinDayKey(date = new Date()) {
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+}
+
+function checkinBlessing(dayKey) {
+  let hash = 0
+  for (let i = 0; i < dayKey.length; i += 1) hash = (hash * 31 + dayKey.charCodeAt(i)) % 997
+  return CHECKIN_BLESSINGS[hash % CHECKIN_BLESSINGS.length]
+}
+
+/** 取一张签到配图（公开图源，失败就只发文字）。 */
+async function fetchCheckinImage() {
+  const sources = [
+    { url: 'https://api.waifu.pics/single/waifu', pick: (d) => d?.url },
+    { url: 'https://api.waifu.im/search?included_tags=waifu', pick: (d) => d?.images?.[0]?.url },
+  ]
+  for (const source of sources) {
+    try {
+      const response = await fetch(source.url, { headers: { 'user-agent': 'QQGroupBot' }, signal: AbortSignal.timeout(8000) })
+      if (!response.ok) continue
+      const data = await response.json()
+      const url = String(source.pick(data) ?? '').trim()
+      if (/^https?:\/\//i.test(url)) return { url, width: 640, height: 900 }
+    } catch {
+      // 换下一个图源
+    }
+  }
+  return null
+}
+
+/**
+ * 签到：群里发「签到」，每人每天一次，随机加分。
+ * 成功时**文字和图片合成一条消息**（以前分两条发，图片总是跟不上）。
+ */
+async function tryCheckIn({ accountId, bot, groupOpenid, data, text }) {
+  const clean = String(text ?? '').replace(/\s+/g, '').trim()
+  if (!/^[/／]?(签到|打卡)$/u.test(clean)) return false
+  if (!isFeatureOn(accountId, groupOpenid, 'checkin')) return false
+  const memberOpenid = String(data?.author?.member_openid ?? '')
+  if (memberOpenid.length === 0) return false
+  const key = `${groupKey(accountId, groupOpenid)}:${memberOpenid}`
+  if (state.checkins === null || typeof state.checkins !== 'object') state.checkins = {}
+  const record = state.checkins[key] ?? { points: 0, days: 0, lastDate: '', imageUrl: '', character: '', work: '' }
+  const dayKey = checkinDayKey()
+  const name = String(data?.author?.member_nickname ?? data?.author?.username ?? '').trim() || '群友'
+
+  if (record.lastDate === dayKey) {
+    const bodyLines = [
+      '今天已经签到过了，明天再来～',
+      `累计 ${record.points} 积分 · 第 ${record.days} 天`,
+      `今日祝语：${checkinBlessing(dayKey)}`,
+    ]
+    await sendRichSafe(bot, groupOpenid, bodyLines.join('\n'), record.imageUrl
+      ? { url: record.imageUrl, width: 640, height: 900, alt: name }
+      : null)
+    return true
+  }
+
+  const gain = 1 + Math.floor(Math.random() * 5)
+  record.points = (Number(record.points) || 0) + gain
+  record.days = (Number(record.days) || 0) + 1
+  record.lastDate = dayKey
+  record.lastAt = new Date().toISOString()
+  record.name = name.slice(0, 80)
+  record.groupOpenid = groupOpenid
+  record.memberOpenid = memberOpenid
+  record.accountId = accountId
+
+  // 换一张没用过的图；拿不到就只发文字
+  const picture = await fetchCheckinImage()
+  record.imageUrl = picture?.url ?? ''
+
+  const bodyLines = [
+    `✅ 签到成功，今日 +${gain} 积分`,
+    `累计 ${record.points} 积分 · 第 ${record.days} 天`,
+    picture?.character ? `这次配的是：${picture.character}` : '',
+    `今日祝语：${checkinBlessing(dayKey)}`,
+  ].filter(Boolean)
+
+  // 关键：文字 + 图 **一条消息**
+  await sendRichSafe(bot, groupOpenid, bodyLines.join('\n'), picture)
+  state.checkins[key] = record
+  logEntry({
+    accountId, accountName: bot.name, groupOpenid,
+    text: `${name} 签到 +${gain} 积分（累计 ${record.points}，第 ${record.days} 天）`,
+    level: 'info', kind: 'checkin',
+  })
+  persist()
+  broadcast()
+  return true
+}
+
+/** 发图文一条消息；图片出问题时退回纯文字。 */
+async function sendRichSafe(bot, groupOpenid, text, picture) {
+  try {
+    if (picture && picture.url) {
+      const result = await bot.sendGroupRich(groupOpenid, text, picture)
+      rememberSentMessage(bot.id, groupOpenid, result)
+      return true
+    }
+    const result = await bot.sendGroupText(groupOpenid, text)
+    rememberSentMessage(bot.id, groupOpenid, result)
+    return true
+  } catch (error) {
+    logger.warn(`图文发送失败，退回纯文字：${error instanceof Error ? error.message : String(error)}`)
+    try {
+      const result = await bot.sendGroupText(groupOpenid, text)
+      rememberSentMessage(bot.id, groupOpenid, result)
+      return true
+    } catch (err) {
+      logger.warn(`纯文字也发失败：${err instanceof Error ? err.message : String(err)}`)
+      return false
+    }
+  }
+}
+
+/** 记住最近一条自己发的消息 id（撤回时兜底用）。 */
+function rememberSentMessage(accountId, groupOpenid, result) {
+  const messageId = String(result?.id ?? '')
+  if (messageId.length === 0) return
+  const key = groupKey(accountId, groupOpenid)
+  if (state.lastSentMessageId == null) state.lastSentMessageId = {}
+  state.lastSentMessageId[key] = messageId
+  if (Object.keys(state.lastSentMessageId).length > 500) {
+    state.lastSentMessageId = Object.fromEntries(Object.entries(state.lastSentMessageId).slice(-500))
   }
 }
 
@@ -505,6 +849,7 @@ async function recallMessage({ bot, accountId, groupOpenid, messageId, via, text
 
   // 2. 官方撤回
   if (officialId.length > 0) {
+    // 如果这条 id 就是「撤回」命令自己，先记下来但也继续尝试；失败会自然落到 OneBot
     try {
       await bot.recallMessage(groupOpenid, officialId)
       logEntry({ accountId, accountName: bot.name, groupOpenid, text: `已撤回消息 ${officialId}（官方接口）`, level: 'info', kind: 'recall' })
@@ -637,6 +982,24 @@ async function handleGroupMessage({ accountId, data }) {
   const moderated = await applyModeration({ accountId, bot, groupOpenid, data, messageId, text, author })
   if (moderated) return
 
+  // ── 自动撤回：链接 / 脏话 / 违规内容 ──────────────────────────────────
+  if (text.length > 0) {
+    const autoRecalled = await applyAutoRecall({ accountId, bot, groupOpenid, data, messageId, text, author })
+    if (autoRecalled) return
+  }
+
+  // ── 入群验证码：先看这条消息是不是在回复验证码 ────────────────────────
+  if (text.length > 0 && !moderated) {
+    const verified = await tryVerifyCode({ accountId, bot, groupOpenid, data, text })
+    if (verified) return
+  }
+
+  // ── 签到：任何人发「签到」都算 ────────────────────────────────────────
+  if (text.length > 0 && !moderated) {
+    const checked = await tryCheckIn({ accountId, bot, groupOpenid, data, text })
+    if (checked) return
+  }
+
   // ── 问答库自动回答：任何人问都答（不需要管理员） ─────────────────────
   if (text.length > 0 && !moderated) {
     const answered = await tryAnswerQa({ accountId, bot, groupOpenid, data, text })
@@ -654,24 +1017,30 @@ async function handleGroupMessage({ accountId, data }) {
   let done = false
   const pending = () => state.pendingJoins.filter((item) => item.accountId === accountId && item.groupOpenid === groupOpenid)
 
-  // ── 撤回报文/引用的消息 ────────────────────────────────────────────────
+  // ── 撤回消息 ──────────────────────────────────────────────────────────
   const recallCmd = /^[/／]?\s*(撤回|撤回消息|撤回这条|撤回本条|撤回一下|撤一下|删除这条|删掉这条|删这条)\s*[。.!！~～]*$/u.test(text)
   if (recallCmd) {
-    // 引用消息时，平台会把被引用的消息 id 放在 message_reference / reply 里
-    const quotedId = String(data?.message_reference?.message_id ?? data?.message_reference?.id ?? data?.reply?.id ?? data?.reply?.message_id ?? '').trim()
-    const fallbackId = String(state.lastSentMessageId?.[key] ?? '').trim()
-    const recallId = (quotedId.length > 0 ? quotedId : (messageId || fallbackId)).trim()
-    try {
-      if (recallId.length === 0) throw new Error('没有可撤回的消息（请引用那条消息再发「撤回」）')
-      await bot.recallMessage(groupOpenid, recallId)
-      reply = '已撤回消息。'
-      action = 'recall'
-      done = true
-    } catch (error) {
-      // 撤回失败只显示原因，不做其它处理
-      reply = `撤回失败：${error instanceof Error ? error.message : String(error)}`
-      action = 'recall-failed'
-    }
+    // 优先级：被引用的那条 > 这条命令自己 > 该群最近一条机器人消息
+    // 注意：以前这里优先用 messageId（就是「撤回」命令本身），所以撤不掉别人那条，
+    // 还会把命令自己删掉、同时回两条提示。现在统一走 recallMessage()。
+    const quotedId = String(
+      data?.message_reference?.message_id
+      ?? data?.message_reference?.id
+      ?? data?.reply?.id
+      ?? data?.reply?.message_id
+      ?? '',
+    ).trim()
+    const recallId = quotedId.length > 0 ? quotedId : ''
+    const result = await recallMessage({
+      bot, accountId, groupOpenid, messageId: recallId,
+      via: '', text, memberOpenid: String(author?.member_openid ?? ''),
+    })
+    // 只回一条：成功就是成功，失败就是失败（不再「先报错再报成功」）
+    reply = result.recalled === true
+      ? (result.via === 'onebot' ? '已撤回（OneBot）。' : '已撤回消息。')
+      : `撤回失败：${result.error || '未知原因'}`
+    action = result.recalled === true ? 'recall' : 'recall-failed'
+    done = result.recalled === true
     if (reply.length > 0) await safeSend(bot, groupOpenid, reply, 'group-command')
     logEntry({
       accountId, accountName: bot.name, groupOpenid,
@@ -709,31 +1078,38 @@ async function handleGroupMessage({ accountId, data }) {
         reply = `操作失败：${error instanceof Error ? error.message : String(error)}`
       }
     }
-  } else if (/^(禁言|解禁|解除禁言)\s*(\d+)?\s*(分钟|分)?$/u.test(text) && target.length > 0) {
-    const match = /^(禁言|解禁|解除禁言)\s*(\d+)?\s*(分钟|分)?$/u.exec(text)
-    const mute = match[1] === '禁言'
-    const minutes = mute ? Math.max(1, Math.min(43200, Number(match[2]) || 10)) : 0
+  } else if (/^(禁言|禁|解禁|解除禁言|解)\s*\d*\s*(分钟|分|小时|天)?$/u.test(text) && target.length > 0) {
+    // 别名：禁 / 解；时长单位支持 分钟/分/小时/天
+    const match = /^(禁言|禁|解禁|解除禁言|解)\s*(\d+)?\s*(分钟|分|小时|天)?$/u.exec(text)
+    const mute = match[1] === '禁言' || match[1] === '禁'
+    const unit = match[3] ?? ''
+    const raw = Number(match[2]) || 10
+    const minutes = mute
+      ? Math.max(1, Math.min(43200, unit === '小时' ? raw * 60 : unit === '天' ? raw * 1440 : raw))
+      : 0
     try {
       if (mute) await bot.muteMember(groupOpenid, target, minutes)
       else await bot.unmuteMember(groupOpenid, target)
-      reply = `已${mute ? `禁言 ${target} ${minutes} 分钟` : `解除 ${target} 的禁言`}。`
+      reply = mute ? `已禁言 ${minutes} 分钟。` : '已解除禁言。'
       action = mute ? 'mute' : 'unmute'
       done = true
     } catch (error) {
       reply = `操作失败：${error instanceof Error ? error.message : String(error)}`
     }
-  } else if (/^(踢人|踢出|移出)\s*(?:@\S+)?$/u.test(text) && target.length > 0) {
+  } else if (/^(踢人|踢出|踢|飞|移出)\s*(?:@\S+)?$/u.test(text) && target.length > 0) {
     try {
       await bot.kickMember(groupOpenid, target)
-      reply = `已移出 ${target}。`
+      reply = '已移出。'
       action = 'kick'
       done = true
     } catch (error) {
       reply = `操作失败：${error instanceof Error ? error.message : String(error)}`
     }
-  } else if (/^禁言\s*(\d+)?\s*(分钟|分)?$/u.test(text) && target.length === 0) {
-    const match = /^禁言\s*(\d+)?\s*(分钟|分)?$/u.exec(text)
-    const minutes = Math.max(1, Math.min(43200, Number(match[1]) || 10))
+  } else if (/^(禁言|禁|全员禁言)\s*\d*\s*(分钟|分|小时|天)?$/u.test(text) && target.length === 0) {
+    const match = /^(禁言|禁|全员禁言)\s*(\d+)?\s*(分钟|分|小时|天)?$/u.exec(text)
+    const unit = match[3] ?? ''
+    const raw = Number(match[2]) || 10
+    const minutes = Math.max(1, Math.min(43200, unit === '小时' ? raw * 60 : unit === '天' ? raw * 1440 : raw))
     try {
       const members = state.groups.find((item) => item.accountId === accountId && item.groupOpenid === groupOpenid)?.members ?? []
       await bot.muteAll(groupOpenid, minutes, members)
@@ -743,6 +1119,17 @@ async function handleGroupMessage({ accountId, data }) {
     } catch (error) {
       reply = `操作失败：${error instanceof Error ? error.message : String(error)}`
     }
+  } else if (/^(帮助|指令|命令|help|\?)$/iu.test(text)) {
+    reply = [
+      '可用指令：',
+      '同意 昵称 / 拒绝 昵称 —— 处理入群申请',
+      '撤回 —— 引用消息后发，撤这条',
+      '禁 @某人 30 / 解 @某人 —— 禁言/解禁',
+      '踢 @某人 / 飞 @某人 —— 移出群',
+      '禁 60 / 全员禁言 60 —— 全员禁言',
+    ].join('\n')
+    action = 'help'
+    done = true
   }
   // 问答库已在 handleGroupMessage 开头统一处理（任何成员都能触发），这里不再重复
   if (reply.length > 0) await safeSend(bot, groupOpenid, reply, action || 'group-command')
@@ -967,6 +1354,29 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === '/health') {
       json(res, 200, { ok: true, version: VERSION, accounts: [...bots.values()].map((bot) => ({ id: bot.id, state: bot.status.state })) })
+      return
+    }
+    // 入群验证码图片：QQ 平台会来拉这张图，所以不带 token；只认存在的随机 id
+    if (url.pathname.startsWith('/verify/') && url.pathname.endsWith('.png')) {
+      const id = url.pathname.slice('/verify/'.length, -'.png'.length)
+      const entry = verifications.get(id)
+      if (entry === undefined) {
+        res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
+        res.end('expired')
+        return
+      }
+      try {
+        const buffer = renderCodeImage(entry.code)
+        res.writeHead(200, {
+          'content-type': 'image/png',
+          'content-length': buffer.length,
+          'cache-control': 'no-store',
+        })
+        res.end(buffer)
+      } catch (error) {
+        res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' })
+        res.end(String(error))
+      }
       return
     }
     if (url.pathname === '/' || url.pathname === '/index.html') {
@@ -1303,12 +1713,117 @@ const server = createServer(async (req, res) => {
       const groupOpenid = String(body.groupOpenid ?? '').trim()
       const text = String(body.text ?? '').trim()
       if (accountId.length === 0 || groupOpenid.length === 0) throw new Error('缺少账号或群')
-      if (text.length === 0) throw new Error('发送内容不能为空')
       const bot = bots.get(accountId)
       if (bot === null) throw new Error('账号实例不存在')
-      await bot.sendGroupText(groupOpenid, text)
+      // 发图片：type=1 图片 / 2 视频 / 3 语音 / 4 文件
+      if (body.mediaUrl || body.mediaData) {
+        const fileType = Math.max(1, Math.min(4, Number(body.mediaType) || 1))
+        await bot.sendGroupMedia(groupOpenid, {
+          url: String(body.mediaUrl ?? '').trim() || undefined,
+          data: String(body.mediaData ?? '') || undefined,
+          fileName: String(body.mediaName ?? '').trim() || undefined,
+          fileType,
+        })
+        logEntry({ accountId, accountName: bot.name, groupOpenid, text: `发送媒体（类型 ${fileType}）`, level: 'info', kind: 'manual-media' })
+        json(res, 200, { ok: true, sent: true, media: true })
+        return
+      }
+      if (text.length === 0) throw new Error('发送内容不能为空')
+      const mention = String(body.mention ?? '').trim()
+      if (mention.length > 0) {
+        // 带 @ 成员：用 Markdown 发，@ 和文字在一条消息里
+        const result = await bot.sendGroupRich(groupOpenid, text, { mention })
+        rememberSentMessage(accountId, groupOpenid, result)
+      } else {
+        const result = await bot.sendGroupText(groupOpenid, text)
+        rememberSentMessage(accountId, groupOpenid, result)
+      }
       logEntry({ accountId, accountName: bot.name, groupOpenid, text, level: 'info', kind: 'manual-send' })
+      persist()
       json(res, 200, { ok: true, sent: true })
+      return
+    }
+
+    // ── 群成员列表（本地记录） ────────────────────────────────────────────
+    if (url.pathname === '/api/members') {
+      const accountId = String(body.accountId ?? '')
+      const groupOpenid = String(body.groupOpenid ?? '').trim()
+      const group = state.groups.find((item) => item.accountId === accountId && item.groupOpenid === groupOpenid)
+      json(res, 200, {
+        ok: true,
+        members: Array.isArray(group?.memberList) ? group.memberList : [],
+        syncedAt: String(group?.membersSyncedAt ?? ''),
+        state: snapshot(),
+      })
+      return
+    }
+
+    // ── 群成员同步（OneBot / 官方接口） ────────────────────────────────────
+    if (url.pathname === '/api/members-sync') {
+      const accountId = String(body.accountId ?? '')
+      const groupOpenid = String(body.groupOpenid ?? '').trim()
+      const bot = bots.get(accountId)
+      if (bot === null) throw new Error('账号实例不存在')
+      const groupId = resolveNapcatGroupId(groupOpenid)
+      let members = []
+      let via = ''
+      if (groupId.length > 0 && onebot.status.channelConnected === true) {
+        try {
+          const list = await onebot.call('get_group_member_list', { group_id: Number(groupId) }, 20_000)
+          if (Array.isArray(list)) {
+            members = list.map((item) => ({
+              userId: String(item.user_id ?? ''),
+              openid: '',
+              name: String(item.card || item.nickname || ''),
+              nickname: String(item.nickname ?? ''),
+              card: String(item.card ?? ''),
+              role: String(item.role ?? 'member'),
+              level: Number(item.level) || 0,
+            }))
+            via = 'onebot'
+          }
+        } catch (error) {
+          logger.warn(`OneBot 拉群成员失败：${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+      if (members.length === 0) {
+        // 退回官方接口（需要「获取群成员列表」权限）
+        try {
+          const result = await bot.api('GET', `/v2/groups/${encodeURIComponent(groupOpenid)}/members?limit=200`)
+          const list = Array.isArray(result?.members) ? result.members : []
+          members = list.map((item) => ({
+            userId: '',
+            openid: String(item.member_openid ?? ''),
+            name: String(item.username ?? ''),
+            nickname: String(item.username ?? ''),
+            card: '',
+            role: String(item.member_role ?? 'member'),
+            level: 0,
+          }))
+          via = 'official'
+        } catch (error) {
+          json(res, 200, {
+            ok: false, members: [], via: '',
+            error: `拉群成员失败：${error instanceof Error ? error.message : String(error)}`,
+            state: snapshot(),
+          })
+          return
+        }
+      }
+      // 写进群记录，供「全员禁言」等使用
+      const group = state.groups.find((item) => item.accountId === accountId && item.groupOpenid === groupOpenid)
+      if (group !== undefined) {
+        group.members = members.map((item) => item.openid || item.userId).filter(Boolean)
+        group.memberList = members
+        group.membersSyncedAt = new Date().toISOString()
+        persist()
+      }
+      logEntry({
+        accountId, accountName: bot.name, groupOpenid,
+        text: `同步群成员：${members.length} 人（${via === 'onebot' ? 'OneBot' : '官方接口'}）`,
+        level: 'info', kind: 'members-sync',
+      })
+      json(res, 200, { ok: true, members, via, count: members.length, state: snapshot() })
       return
     }
     if (url.pathname === '/api/generate') {
