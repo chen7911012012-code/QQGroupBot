@@ -1,6 +1,6 @@
 {
   "name": "qqstarbot",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "private": true,
   "type": "module",
   "description": "QQ 官方机器人入群审核：核对申请人填的 GitHub username 是否给项目点了 star，通过即自动同意入群。一个程序可同时登录两个机器人账号，每个群独立配置项目。",
