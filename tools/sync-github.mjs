@@ -198,11 +198,23 @@ async function uploadRelease(version, exePath, assetName) {
   }
   const uploadUrl = String(release?.upload_url ?? '').replace(/\{[^}]+\}/, '')
   const assets = Array.isArray(release?.assets) ? release.assets : []
-  if (assets.some((item) => String(item?.name ?? '') === assetName)) {
-    console.log(`  Release 已有安装包 ${assetName}，跳过上传`)
-    return
-  }
   const buffer = readFileSync(exePath)
+  const sameName = assets.filter((item) => String(item?.name ?? '') === assetName)
+  if (sameName.length > 0) {
+    // 同名资产可能是旧构建：大小一致才算真的没变，否则删掉旧的重新上传
+    const same = sameName.find((item) => Number(item?.size) === buffer.length)
+    if (same) {
+      console.log(`  Release 已有相同安装包 ${assetName}（${(buffer.length / 1024 / 1024).toFixed(1)} MB），跳过上传`)
+      return
+    }
+    for (const item of sameName) {
+      const del = await fetch(`https://api.github.com/repos/${OWNER}/${REPO}/releases/assets/${item.id}`, {
+        method: 'DELETE',
+        headers: HEADERS,
+      })
+      console.log(`  删除旧安装包 ${item.name}${del.ok ? '' : `（失败 HTTP ${del.status}）`}`)
+    }
+  }
   console.log(`  上传安装包 ${assetName}（${(buffer.length / 1024 / 1024).toFixed(1)} MB）…`)
   const response = await fetch(`${uploadUrl}?name=${encodeURIComponent(assetName)}`, {
     method: 'POST',
