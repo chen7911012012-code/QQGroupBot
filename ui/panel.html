@@ -99,6 +99,13 @@ button.danger{background:var(--err);color:#fff}
 
   <section id="tab-join">
     <div class="card">
+      <h2>待处理入群申请</h2>
+      <div class="muted">群友申请入群时会记在这里；也可以直接在群里回「同意 昵称」/「拒绝 昵称」。</div>
+      <div class="split"></div>
+      <ul class="list" id="pendingJoins"></ul>
+      <div class="muted" id="pendingJoinsEmpty">没有待处理的申请。</div>
+    </div>
+    <div class="card">
       <h2>入群设置（按群独立）</h2>
       <div class="muted">每个群可单独设置：入群问答自动通过、QQ 等级自动同意、入群欢迎语，以及本群启用的功能。规则保存后会自动打开对应功能。</div>
       <div class="row" style="margin-top:10px"><button class="ghost sm" id="reloadJoin">刷新规则</button></div>
@@ -111,6 +118,15 @@ button.danger{background:var(--err);color:#fff}
     <div class="card">
       <h2>问答库 <span class="muted" id="qaStat"></span></h2>
       <div class="muted">群里提问命中问答库时机器人直接用这里的答案回复。关键词用逗号分隔。</div>
+      <div class="row" style="margin-top:10px">
+        <span class="muted">触发方式</span>
+        <select id="qaTrigger" class="grow">
+          <option value="both">两者都认（@ 时宽松，未 @ 只认整句）</option>
+          <option value="keyword">只认关键词（整句命中）</option>
+          <option value="at">只认 @机器人 时提问</option>
+        </select>
+        <button class="ghost sm" id="qaTriggerSave">保存</button>
+      </div>
       <div class="split"></div>
       <label class="field muted">问题<input id="qaQuestion" placeholder="例如：群里能发广告吗"></label>
       <label class="field muted" style="display:block;margin-top:8px">答案<textarea id="qaAnswer" placeholder="命中后直接回复的内容"></textarea></label>
@@ -141,12 +157,18 @@ button.danger{background:var(--err);color:#fff}
     </div>
     <div class="card">
       <h2>撤回消息</h2>
-      <div class="muted">官方接口只能撤回机器人自己发的消息。要撤回别人的消息需要 NapCat/LLBot 的 OneBot 连接。撤回失败时这里只显示平台给的原因。</div>
+      <div class="muted">撤回别人的消息要靠 OneBot（官方接口只能撤机器人自己发的）。下面能看到 OneBot 缓存到的群消息，点一条直接撤。</div>
       <div class="split"></div>
       <label class="muted">群<select id="recallGroup"></select></label>
-      <label class="field muted" style="display:block;margin-top:8px">消息 id<input id="recallId" placeholder="message_id（留空则撤回该群最近一条机器人消息）"></label>
-      <div class="row" style="margin-top:10px"><button class="sm" id="recallBtn">撤回</button></div>
+      <label class="field muted" style="display:block;margin-top:8px">消息 id<input id="recallId" placeholder="留空 = 撤最近一条（OneBot 缓存优先）"></label>
+      <div class="row" style="margin-top:10px">
+        <button class="sm" id="recallBtn">撤回</button>
+        <button class="ghost sm" id="recallLoadBtn">读取 OneBot 消息</button>
+      </div>
       <div class="muted" id="recallResult" style="margin-top:8px"></div>
+      <div class="split"></div>
+      <div class="muted" id="recallCacheHint">点「读取 OneBot 消息」看看缓存到的群消息（需要 OneBot 消息通道已连接）。</div>
+      <ul class="list" id="recallCacheList"></ul>
     </div>
     <div class="card">
       <h2>违规记录</h2>
@@ -251,6 +273,17 @@ button.danger{background:var(--err);color:#fff}
 
   <section id="tab-system">
     <div class="card">
+      <h2>功能完整性自检</h2>
+      <div class="muted">逐项检查功能是否真的可用（不只是开关打开），缺什么会直接告诉你。</div>
+      <div class="split"></div>
+      <div class="row">
+        <button class="sm" id="selfCheckBtn">开始自检</button>
+        <span class="badge" id="selfCheckBadge">未检查</span>
+      </div>
+      <ul class="list" id="selfCheckList"></ul>
+      <div class="muted" id="selfCheckEmpty" style="margin-top:8px">点「开始自检」检查全部功能。</div>
+    </div>
+    <div class="card">
       <h2>系统 / 更新</h2>
       <div class="muted">检查 GitHub 上是否有新版本；后端接口还没做好时这里会静默显示「—」，不会报错。</div>
       <div class="split"></div>
@@ -272,6 +305,7 @@ button.danger{background:var(--err);color:#fff}
       <div class="split"></div>
       <div class="row" id="onebotRow">
         <span class="badge" id="obStatus">状态：读取中…</span>
+        <span class="badge" id="obChannel">消息通道：—</span>
         <span class="badge">自动重启次数：<span id="obRestarts">0</span></span>
         <button class="ghost sm" id="obCheckBtn">立即检查</button>
         <button class="ghost sm" id="obRestartBtn">手动重启</button>
@@ -493,11 +527,22 @@ function renderLogs() {
   }).join('');
 }
 var FEATURES = [
-  ['qa', '问答库'], ['welcome', '入群欢迎'], ['autoTalk', '自主发言'], ['joinStar', 'Star 审核'],
+  ['qa', '问答库'], ['welcome', '入群欢迎'], ['joinStar', 'Star 审核'],
   ['joinAnswer', '问答自动通过'], ['joinLevel', '等级自动同意'], ['moderation', '违禁词'], ['announce', '定时公告']
 ];
 function renderJoin() {
   if (!state) return;
+  // 待处理申请
+  var pendingList = state.pendingJoins || [];
+  $('pendingJoins').innerHTML = pendingList.map(function (item) {
+    return '<li><div><div>' + esc(item.username || item.memberOpenid) + '</div>'
+      + '<div class="muted">' + esc(item.accountName || item.accountId || '') + ' · ' + esc(item.groupName || (item.groupOpenid || '').slice(-6))
+      + (item.qqLevel ? ' · QQ等级 Lv ' + esc(item.qqLevel) : '')
+      + (item.verifyMessage ? ' · ' + esc(item.verifyMessage) : '') + '</div></div>'
+      + '<div class="row"><button class="sm" data-join-op="approve" data-join-key="' + esc(item.id) + '">同意</button>'
+      + '<button class="sm danger" data-join-op="decline" data-join-key="' + esc(item.id) + '">拒绝</button></div></li>';
+  }).join('');
+  $('pendingJoinsEmpty').style.display = pendingList.length ? 'none' : 'block';
   var items = allGroups();
   var rules = state.joinAnswers || {};
   var levels = state.joinLevelRules || {};
@@ -548,6 +593,7 @@ function renderJoin() {
 }
 function renderQa() {
   if (!state) return;
+  if (state.qaTriggerMode && document.activeElement !== $('qaTrigger')) $('qaTrigger').value = state.qaTriggerMode;
   var entries = qaEntries();
   var stats = state.qa && state.qa.stats ? state.qa.stats : null;
   $('qaStat').textContent = stats ? ('共 ' + stats.count + ' 条 · 命中 ' + stats.hits + ' 次') : ('共 ' + entries.length + ' 条');
@@ -623,6 +669,9 @@ function renderSystem() {
   var running = ob.running === true;
   $('obStatus').textContent = '状态：' + (enabled ? (running ? '在线' : '离线（自动重启中）') : '未开启');
   $('obStatus').className = 'badge ' + (running ? 'ok' : (enabled ? 'warn' : ''));
+  var channel = ob.channelConnected === true;
+  $('obChannel').textContent = '消息通道：' + (channel ? '已连接（可撤他人消息）' : '未连接');
+  $('obChannel').className = 'badge ' + (channel ? 'ok' : 'warn');
   $('obRestarts').textContent = String(ob.restarts || 0);
   $('obNote').textContent = ob.note || ob.lastError || '';
   if (document.activeElement !== $('obEnabled')) $('obEnabled').checked = enabled;
@@ -854,6 +903,11 @@ $('reloadJoin').onclick = function () {
     api('/api/state').then(function (data) { state = data; renderJoin(); toast('已刷新', true); }).catch(function (e) { toast(e.message, false); });
   });
 };
+$('qaTriggerSave').onclick = function () {
+  api('/api/qa-trigger', { mode: $('qaTrigger').value })
+    .then(function (data) { toast('触发方式已保存', true); if (data.state) { state = data.state; render(); } })
+    .catch(function (e) { toast(e.message, false); });
+};
 $('qaAdd').onclick = function () {
   var q = $('qaQuestion').value.trim();
   var a = $('qaAnswer').value.trim();
@@ -875,6 +929,41 @@ $('modSave').onclick = function () {
     });
   }, '违禁词设置已保存');
 };
+$('pendingJoins').onclick = function (event) {
+  var button = event.target.closest('button[data-join-op]');
+  if (!button) return;
+  var op = button.dataset.joinOp;
+  var id = button.dataset.joinKey;
+  var item = (state.pendingJoins || []).filter(function (p) { return p.id === id; })[0];
+  if (!item) { toast('这条申请已经处理过了', false); return; }
+  api('/api/join-approve', { action: op, id: id, accountId: item.accountId, groupOpenid: item.groupOpenid, memberOpenid: item.memberOpenid, joinRequestId: item.joinRequestId })
+    .then(function (data) {
+      toast(op === 'approve' ? '已同意' : '已拒绝', true);
+      if (data.state) { state = data.state; render(); }
+    }).catch(function (e) { toast(e.message, false); });
+};
+$('selfCheckBtn').onclick = function () {
+  $('selfCheckBadge').textContent = '检查中…';
+  api('/api/selfcheck', {}).then(function (data) {
+    var r = data.result || {};
+    var items = r.items || [];
+    var sum = r.summary || {};
+    $('selfCheckBadge').textContent = r.ok ? '全部通过' : (sum.requiredFailed + ' 项必需功能未就绪');
+    $('selfCheckBadge').className = 'badge ' + (r.ok ? 'ok' : 'warn');
+    $('selfCheckList').innerHTML = items.map(function (item) {
+      var cls = item.ok ? 'ok' : (item.level === 'required' ? 'err' : 'warn');
+      var label = item.ok ? '正常' : (item.level === 'required' ? '必需·缺失' : '可选·未启用');
+      return '<li><span class="badge ' + cls + '">' + label + '</span> <strong>' + esc(item.name) + '</strong>'
+        + '<div class="muted">' + esc(item.detail) + '</div>'
+        + (!item.ok && item.fix ? '<div class="muted">修复：' + esc(item.fix) + '</div>' : '') + '</li>';
+    }).join('');
+    $('selfCheckEmpty').style.display = items.length ? 'none' : 'block';
+    if (data.state) { state = data.state; render(); }
+  }).catch(function (e) {
+    $('selfCheckBadge').textContent = '自检失败';
+    $('selfCheckEmpty').textContent = e.message;
+  });
+};
 $('recallBtn').onclick = function () {
   var item = selectedGroup('recallGroup');
   if (!item) { toast('先选一个群', false); return; }
@@ -883,7 +972,8 @@ $('recallBtn').onclick = function () {
   api('/api/recall', { accountId: item.account.id, groupOpenid: item.group.groupOpenid, messageId: mid })
     .then(function (data) {
       if (data && data.recalled) {
-        $('recallResult').textContent = '已撤回消息 ' + (data.messageId || mid);
+        $('recallResult').textContent = '已撤回消息 ' + (data.messageId || mid)
+          + (data.via === 'onebot' ? '（OneBot，可以撤他人消息）' : '（官方接口）');
         toast('已撤回', true);
       } else {
         $('recallResult').textContent = '撤回失败：' + ((data && data.error) || '未知原因');
@@ -892,6 +982,33 @@ $('recallBtn').onclick = function () {
       if (data && data.state) { state = data.state; render(); }
     })
     .catch(function (e) { $('recallResult').textContent = '撤回失败：' + e.message; });
+};
+$('recallLoadBtn').onclick = function () {
+  var item = selectedGroup('recallGroup');
+  if (!item) { toast('先选一个群', false); return; }
+  $('recallCacheHint').textContent = '读取中…';
+  api('/api/onebot-cache', { groupOpenid: item.group.groupOpenid })
+    .then(function (data) {
+      if (!data.ok) {
+        $('recallCacheHint').textContent = data.error || '读取失败';
+        $('recallCacheList').innerHTML = '';
+        return;
+      }
+      var list = data.messages || [];
+      $('recallCacheHint').textContent = '群 ' + data.groupId + ' 缓存 ' + list.length + ' 条（点「撤回」直接撤这条）';
+      $('recallCacheList').innerHTML = list.map(function (m) {
+        return '<li><div><div>' + esc(m.nickname || m.userId) + ' · ' + esc(m.text) + '</div>'
+          + '<div class="muted">id ' + esc(m.messageId) + ' · ' + esc(new Date(m.at).toLocaleString('zh-CN', { hour12: false })) + '</div></div>'
+          + '<button class="sm danger" data-recall-id="' + esc(m.messageId) + '">撤回</button></li>';
+      }).join('');
+    })
+    .catch(function (e) { $('recallCacheHint').textContent = e.message; });
+};
+$('recallCacheList').onclick = function (event) {
+  var button = event.target.closest('button[data-recall-id]');
+  if (!button) return;
+  $('recallId').value = button.dataset.recallId;
+  $('recallBtn').onclick();
 };
 $('annAdd').onclick = function () {
   var item = selectedGroup('annGroup');
