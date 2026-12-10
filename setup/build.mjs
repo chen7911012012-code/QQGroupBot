@@ -13,8 +13,8 @@ const DIST = path.join(ROOT, 'dist');
 const PAYLOAD = path.join(BUILD, 'payload');
 const CSC = 'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe';
 const APP_SRC = 'C:\\Users\\Administrator\\Desktop\\deepseek\\qqstarbot-app';
-const VERSION = '1.0.0';
-const OUT_NAME = `QQStarBot-Setup-${VERSION}.exe`;
+const VERSION = JSON.parse(fs.readFileSync(path.join(APP_SRC, 'package.json'), 'utf8')).version || '1.0.0';
+const OUT_NAME = `QQGroupBot-Setup-${VERSION}.exe`;
 const MAGIC = Buffer.from('QQSTARPAYLOAD1', 'ascii');
 
 const log = (...a) => console.log('[build]', ...a);
