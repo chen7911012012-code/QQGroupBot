@@ -400,7 +400,7 @@ button.danger{background:var(--err);color:#fff}
       <h2>公网地址</h2>
       <div class="muted">入群验证码图片要 QQ 平台能访问，填一个公网地址（例如 Tailscale Funnel 域名）。程序每次启动会自动把 Funnel 指回本机端口，公网链接不会变。</div>
       <div class="row" style="margin-top:8px">
-        <input id="publicUrl" placeholder="https://xxx.ts.net:8444" style="flex:1 1 240px">
+        <input id="publicUrl" placeholder="https://xxx.ts.net（应用走 /qqbot）" style="flex:1 1 240px">
         <label class="muted" style="max-width:110px">Funnel 端口<input id="funnelPort" type="number" min="1" max="65535"></label>
         <button class="sm" id="publicUrlSave">保存</button>
         <button class="ghost sm" id="funnelRepair">修复公网地址</button>
@@ -477,6 +477,12 @@ button.danger{background:var(--err);color:#fff}
 <div class="toast" id="toast"></div>
 <script>
 var TOKEN = '__TOKEN__';
+// 支持 Tailscale Funnel 的 /qqbot 子路径：页面在哪一层，API 就跟到哪一层
+var BASE = (function () {
+  var path = String(window.location && location.pathname ? location.pathname : '/');
+  var index = path.indexOf('/qqbot');
+  return index >= 0 ? path.slice(0, index + '/qqbot'.length) : '';
+})();
 var state = null;
 var busy = false;
 function $(id) { return document.getElementById(id); }
@@ -494,7 +500,8 @@ function toast(message, ok) {
   window.__toastTimer = setTimeout(function () { box.style.display = 'none'; }, 2800);
 }
 function api(path, body) {
-  return fetch(path + '?token=' + encodeURIComponent(TOKEN), {
+  if (path.indexOf('/api/') === 0) path = BASE + path;
+  return fetch(path + (path.indexOf('?') >= 0 ? '&' : '?') + 'token=' + encodeURIComponent(TOKEN), {
     method: body === undefined ? 'GET' : 'POST',
     headers: { 'content-type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -817,7 +824,7 @@ function renderSystem() {
   $('curVer').textContent = state.version || '—';
   var remoteInput = $('remoteUrl');
   if (remoteInput && !remoteInput.value) {
-    remoteInput.value = location.origin + '/remote?token=' + encodeURIComponent(TOKEN);
+    remoteInput.value = location.origin + BASE + '/remote?token=' + encodeURIComponent(TOKEN);
   }
   var ob = state.onebot || {};
   var enabled = ob.config && ob.config.enabled === true;
@@ -894,9 +901,9 @@ function renderTools() {
     : '还没执行过';
   if (document.activeElement !== $('publicUrl')) $('publicUrl').value = state.publicBaseUrl || '';
   var fn = state.funnel || {};
-  if (document.activeElement !== $('funnelPort')) $('funnelPort').value = fn.port || 8444;
+  if (document.activeElement !== $('funnelPort')) $('funnelPort').value = fn.port || 443;
   $('funnelHint').textContent = fn.ok
-    ? ('公网地址正常（funnel ' + (fn.port || 8444) + ' → 本机端口，重启后自动修复）')
+    ? ('公网地址正常（' + (fn.port || 443) + (fn.path || '/qqbot') + ' → 本机端口，重启后自动修复）')
     : ('公网地址异常：' + (fn.lastError || '未知'));
 }
 function render() {
@@ -1314,7 +1321,7 @@ $('permBtn').onclick = function () {
 };
 $('publicUrlSave').onclick = function () {
   act(function () {
-    return api('/api/public-url', { url: $('publicUrl').value.trim(), funnelPort: Number($('funnelPort').value) || 8444 });
+    return api('/api/public-url', { url: $('publicUrl').value.trim(), funnelPort: Number($('funnelPort').value) || 443 });
   }, '公网地址已保存');
 };
 $('funnelRepair').onclick = function () {
@@ -1598,7 +1605,7 @@ api('/api/state').then(function (data) { state = data; render(); }).catch(functi
 // 实时刷新：服务端有变化就重新拉一次状态（节流 800ms）
 var pending = false;
 try {
-  var source = new EventSource('/api/stream?token=' + encodeURIComponent(TOKEN));
+  var source = new EventSource(BASE + '/api/stream?token=' + encodeURIComponent(TOKEN));
   source.onmessage = function () {
     if (pending) return;
     pending = true;
