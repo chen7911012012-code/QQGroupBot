@@ -152,6 +152,8 @@ function matchQa(question, { loose = false } = {}) {
     const keywords = entry.keywords.map(normalizeText).filter(Boolean)
     let score = 0
     if (target === query) score = 1
+    // 整句就是一个关键词（严格模式也认，方便「群规」「价格」这种单问）
+    else if (keywords.some((keyword) => keyword === query)) score = 0.98
     else if (loose && keywords.length > 0 && keywords.every((keyword) => query.includes(keyword))) score = 0.95
     else if (loose && target.length >= 2 && (query.includes(target) || target.includes(query))) score = 0.85
     else if (loose) score = diceSimilarity(query, target)
@@ -275,6 +277,127 @@ async function handleMemberAdd({ accountId, data }) {
   persist()
   broadcast()
 }
+// ── 功能完整性自检 ─────────────────────────────────────────────────────
+/**
+ * 逐项检查功能是否真的可用（不只是接口存在）。
+ * 每项给出：name / ok / detail / level(必需/可选) / 怎么修。
+ */
+async function selfCheck() {
+  const items = []
+  const add = (name, ok, detail, level = 'required', fix = '') => {
+    items.push({ name, ok: ok === true, detail: String(detail ?? ''), level, fix: String(fix ?? '') })
+  }
+  const config = getConfig()
+  const connected = [...bots.values()].filter((bot) => bot.status.state === 'connected')
+  const configured = config.accounts.filter((a) => a.appId.length > 0 && a.appSecret.length > 0)
+
+  // 1. 基础
+  add('HTTP 服务', true, `端口 ${config.port}，面板可访问`)
+  add('机器人账号已配置', configured.length > 0, configured.length > 0
+    ? `${configured.length} 个账号填了 AppID/AppSecret`
+    : '还没有填写任何账号的 AppID/AppSecret', 'required', '在「机器人账号」里填 AppID + AppSecret')
+  add('机器人账号在线', connected.length > 0, connected.length > 0
+    ? `${connected.map((b) => `${b.name}(${b.status.botInfo?.username ?? '已连接'})`).join('、')}`
+    : '没有账号连上 QQ 网关', 'required', '检查 AppSecret 是否正确、网络是否可达 openapi')
+
+  // 2. 入群审核
+  const starGroups = state.groups.filter((g) => g.starEnabled === true && parseRepo(g.repoUrl) !== null)
+  add('GitHub star 审核已配置', starGroups.length > 0, starGroups.length > 0
+    ? `${starGroups.length} 个群已开启并填了项目`
+    : '没有群开启 star 审核', 'optional', '在「群与项目」里填 GitHub 项目链接并勾选启用')
+  const ghToken = String(config.githubToken ?? '').length > 0
+  add('GitHub 接口', true, ghToken ? '已配置 token（额度较高）' : '未配置 token（未鉴权 60 次/小时）', 'optional', '填 token 可提高额度')
+
+  // 3. 群功能
+  add('问答库', Array.isArray(state.qa) && state.qa.length > 0, `${Array.isArray(state.qa) ? state.qa.length : 0} 条问答`, 'optional', '在「问答库」里添加')
+  add('违禁词', state.moderation?.enabled === true, state.moderation?.enabled === true
+    ? `已启用，${(state.moderation.words ?? []).length} 个词`
+    : '未启用违禁词检测', 'optional', '在「违禁词」里勾选启用并填词库')
+  add('定时公告', Array.isArray(state.announcements) && state.announcements.length > 0,
+    `${Array.isArray(state.announcements) ? state.announcements.length : 0} 条公告`, 'optional', '在「定时公告」里添加')
+
+  // 4. 撤回能力
+  const officialRecall = connected.length > 0
+  add('官方撤回（机器人自己的消息）', officialRecall, officialRecall ? '账号在线，可用' : '没有在线账号', 'required', '先让账号上线')
+  const channelOk = onebot.status.channelConnected === true
+  add('OneBot 撤回（他人消息）', channelOk, channelOk
+    ? '消息通道已连接，可撤回其他人发的消息'
+    : 'OneBot 消息通道未连接，只能撤机器人自己的消息', 'optional', '在「系统」里开启 OneBot 自动适配，确认 WS 端口')
+  add('OneBot 看门狗', onebot.status.enabled === true, onebot.status.enabled
+    ? (onebot.status.running ? '已开启，OneBot 在线' : '已开启，OneBot 离线（会自动重启）')
+    : '未开启', 'optional', '在「系统」里勾选「启用自动检测与掉线重启」')
+
+  // 5. 群号配对（OneBot 撤回他人消息的前提）
+  const mapped = Object.keys(state.groupIdMap ?? {}).length
+  add('群号配对', mapped > 0, mapped > 0
+    ? `${mapped} 个群已对上 QQ 群号`
+    : '还没有群对上 OneBot 群号（群里有人发言后会自动配对）', channelOk ? 'optional' : 'optional', '让群里发一条消息即可自动配对')
+
+  // 6. 更新检测
+  const updateInfo = updater.status()
+  add('更新检测', String(updateInfo.latest ?? '').length > 0, String(updateInfo.latest ?? '').length > 0
+    ? `当前 ${VERSION}，最新 ${updateInfo.latest}`
+    : '还没查到最新版本（检查网络）', 'optional', '点「检查更新」重试')
+
+  // 7. 群数据
+  const groupCount = state.groups.length
+  add('群登记', groupCount > 0, `${groupCount} 个群已登记`, 'required', '把机器人拉进群，或在「群与项目」手动登记')
+
+  const required = items.filter((item) => item.level === 'required')
+  const failed = required.filter((item) => item.ok !== true)
+  return {
+    version: VERSION,
+    at: new Date().toISOString(),
+    ok: failed.length === 0,
+    summary: {
+      total: items.length,
+      passed: items.filter((item) => item.ok === true).length,
+      requiredFailed: failed.length,
+      optionalFailed: items.filter((item) => item.level !== 'required' && item.ok !== true).length,
+    },
+    items,
+  }
+}
+
+// ── 问答库自动回答 ─────────────────────────────────────────────────────
+/**
+ * 群功能 qa 开启时，任何人发的消息都会尝试匹配问答库。
+ * 触发方式由 config.qaTriggerMode 控制：
+ *   keyword = 只认关键词（整句等于问题原文/关键词，不掺在闲聊里）
+ *   at      = 只在 @机器人 时回答
+ *   both    = 两者都认（@ 时宽松匹配，未 @ 只认关键词）
+ */
+async function tryAnswerQa({ accountId, bot, groupOpenid, data, text }) {
+  if (!isFeatureOn(accountId, groupOpenid, 'qa')) return false
+  const config = getConfig()
+  const mode = ['keyword', 'at', 'both'].includes(String(config.qaTriggerMode)) ? String(config.qaTriggerMode) : 'both'
+  const atBot = Array.isArray(data?.mentions) && data.mentions.some((m) => m && m.is_you === true)
+  let match = null
+  if (mode === 'at') {
+    if (!atBot) return false
+    match = matchQa(text, { loose: true })
+  } else if (mode === 'keyword') {
+    // 只认整句命中，避免闲聊里带一个词就触发
+    match = matchQa(text, { loose: false })
+    if (match === null && atBot) match = matchQa(text, { loose: false })
+  } else {
+    // both：@ 时宽松，未 @ 时严格
+    match = matchQa(text, { loose: atBot })
+  }
+  if (match === null) return false
+  const answer = String(match.entry.answer ?? '')
+  if (answer.length === 0) return false
+  match.entry.hits = (Number(match.entry.hits) || 0) + 1
+  await safeSend(bot, groupOpenid, answer, 'qa')
+  logEntry({
+    accountId, accountName: bot.name, groupOpenid,
+    text: `问答命中：${text.slice(0, 30)} → ${answer.slice(0, 30)}`, level: 'info', kind: 'qa',
+  })
+  persist()
+  broadcast()
+  return true
+}
+
 // ── 违禁词自动撤回 ─────────────────────────────────────────────────────
 /**
  * 命中违禁词就撤回，并按次数累积处罚（禁言 / 踢出）。
@@ -306,15 +429,12 @@ async function applyModeration({ accountId, bot, groupOpenid, data, messageId, t
   const next = strikes + 1
   state.moderationStrikes[strikeKey] = next
 
-  // 1. 撤回
-  let recalled = false
-  let recallError = ''
-  try {
-    await bot.recallMessage(groupOpenid, messageId)
-    recalled = true
-  } catch (error) {
-    recallError = error instanceof Error ? error.message : String(error)
-  }
+  // 1. 撤回（官方 → OneBot 兜底，OneBot 能撤别人发的）
+  const recalledResult = await recallMessage({
+    bot, accountId, groupOpenid, messageId, via: '', text, memberOpenid,
+  })
+  const recalled = recalledResult.recalled === true
+  const recallError = recalled ? '' : String(recalledResult.error ?? '未知原因')
 
   // 2. 处罚
   const muteAfter = Number(moderation.muteAfter) || 0
@@ -356,6 +476,150 @@ async function applyModeration({ accountId, bot, groupOpenid, data, messageId, t
   return true
 }
 
+// ── 撤回消息（官方 → OneBot 兜底） ─────────────────────────────────────
+/**
+ * 撤回一条消息。
+ *
+ * 官方接口只能撤机器人自己发的；别人的消息要靠 OneBot 的 delete_msg。
+ * 顺序：
+ *   1. 指定 via='onebot' 直接走 OneBot
+ *   2. 否则先试官方，成功即返回
+ *   3. 官方失败 → 找 OneBot 缓存里对应的消息 → delete_msg
+ *   4. 都失败 → 把两边的原因一起返回（只显示原因，不吞错）
+ *
+ * @returns {{recalled:boolean, via?:string, messageId?:string, error?:string}}
+ */
+async function recallMessage({ bot, accountId, groupOpenid, messageId, via, text, memberOpenid }) {
+  const officialId = String(messageId ?? '').trim()
+  const reasons = []
+  const groupId = resolveNapcatGroupId(groupOpenid)
+  const onebotReady = onebot.status.channelConnected === true
+
+  // 1. 明确要求走 OneBot
+  if (via === 'onebot') {
+    if (!onebotReady) {
+      return { recalled: false, error: 'OneBot 消息通道未连接（在「系统」里开启 OneBot 自动适配，并确认 WS 端口）' }
+    }
+    return recallViaOneBot({ accountId, groupOpenid, groupId, messageId: officialId })
+  }
+
+  // 2. 官方撤回
+  if (officialId.length > 0) {
+    try {
+      await bot.recallMessage(groupOpenid, officialId)
+      logEntry({ accountId, accountName: bot.name, groupOpenid, text: `已撤回消息 ${officialId}（官方接口）`, level: 'info', kind: 'recall' })
+      return { recalled: true, via: 'official', messageId: officialId }
+    } catch (error) {
+      reasons.push(`官方接口：${error instanceof Error ? error.message : String(error)}`)
+    }
+  } else {
+    // 没给 id：撤这个群最近一条机器人消息
+    const key = groupKey(accountId, groupOpenid)
+    const last = String(state.lastSentMessageId?.[key] ?? '').trim()
+    if (last.length > 0) {
+      try {
+        await bot.recallMessage(groupOpenid, last)
+        logEntry({ accountId, accountName: bot.name, groupOpenid, text: `已撤回最近一条机器人消息 ${last}`, level: 'info', kind: 'recall' })
+        return { recalled: true, via: 'official', messageId: last }
+      } catch (error) {
+        reasons.push(`官方接口：${error instanceof Error ? error.message : String(error)}`)
+      }
+    } else {
+      reasons.push('官方接口：没有可撤回的机器人消息')
+    }
+  }
+
+  // 3. OneBot 兜底（撤别人的消息）
+  if (onebotReady) {
+    const fallback = await recallViaOneBot({ accountId, groupOpenid, groupId, messageId: officialId, text, memberOpenid })
+    if (fallback.recalled) return fallback
+    if (fallback.error) reasons.push(`OneBot：${fallback.error}`)
+  } else {
+    reasons.push('OneBot：消息通道未连接，无法撤回其他人发的消息')
+  }
+
+  const error = reasons.join('；')
+  logEntry({ accountId, accountName: bot.name, groupOpenid, text: `撤回失败：${error}`, level: 'error', kind: 'recall', error })
+  return { recalled: false, error }
+}
+
+/** 通过 OneBot 的 delete_msg 撤回（能撤别人发的）。 */
+async function recallViaOneBot({ accountId, groupOpenid, groupId, messageId, text, memberOpenid }) {
+  if (groupId.length === 0) {
+    return { recalled: false, error: '这个群还没对上 OneBot 群号（需要该群有过 OneBot 消息，且消息通道在线）' }
+  }
+  const id = String(messageId ?? '').trim()
+  let target = null
+  if (id.length > 0) {
+    // 直接给的 id：先在缓存里核实，核不到也照样试（管理员可能手填了 OneBot 的 id）
+    target = onebot.findCachedMessage(groupId, { messageId: id }) ?? { messageId: id }
+  } else {
+    // 没给 id：按违规者 QQ 号或消息文本在缓存里找那条
+    target = onebot.findCachedMessage(groupId, { userId: memberOpenid, text })
+      ?? onebot.findCachedMessage(groupId, { text })
+      ?? onebot.findCachedMessage(groupId, {})
+    if (target === null) {
+      return { recalled: false, error: 'OneBot 缓存里没有这个群的消息（消息通道刚连上时会漏掉之前的消息）' }
+    }
+  }
+  try {
+    await onebot.deleteMessage(target.messageId)
+    logEntry({
+      accountId, accountName: 'OneBot', groupOpenid,
+      text: `已撤回消息 ${target.messageId}（OneBot，${target.nickname || target.userId || '未知成员'}）`,
+      level: 'info', kind: 'recall',
+    })
+    return { recalled: true, via: 'onebot', messageId: String(target.messageId) }
+  } catch (error) {
+    return { recalled: false, error: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+/** 群 openid → OneBot 群号。用该群缓存消息里的 groupId，或用配置里的映射。 */
+function resolveNapcatGroupId(groupOpenid) {
+  const openid = String(groupOpenid ?? '').trim()
+  if (openid.length === 0) return ''
+  const mapped = state.groupIdMap !== null && typeof state.groupIdMap === 'object' ? state.groupIdMap[openid] : ''
+  if (String(mapped ?? '').length > 0) return String(mapped)
+  // 缓存里唯一出现过 groupId 的群，恰好也是同一个群时用它（单群场景最常见）
+  const known = Object.keys(state.groupIdMap ?? {})
+  if (known.length === 0) {
+    const cached = [...onebot.cache.keys()]
+    if (cached.length > 0 && state.groups.filter((g) => g.groupOpenid === openid).length > 0) {
+      // 只有一个 OneBot 群在收消息：直接认为就是它
+      if (cached.length === 1) return cached[0]
+    }
+  }
+  return ''
+}
+
+// 官方群 openid 与 OneBot（QQ 群号）的自动配对：
+// 同一条消息官方和 OneBot 都会收到，按「文本 + 时间接近」配对，记住 openid → 群号。
+const pendingPairing = []
+
+function rememberSentText(accountId, groupOpenid, text) {
+  pendingPairing.push({ accountId, groupOpenid, text: String(text ?? ''), at: Date.now() })
+  if (pendingPairing.length > 200) pendingPairing.splice(0, pendingPairing.length - 200)
+}
+
+onebot.onMessage = (record) => {
+  // OneBot 收到群消息：尝试和最近 30 秒内官方收到的同文本消息配对
+  const raw = String(record.rawMessage ?? '').trim()
+  if (raw.length === 0) return
+  const now = Date.now()
+  const index = pendingPairing.findIndex((item) => now - item.at < 30_000 && item.text.includes(raw.slice(0, 20)))
+  if (index < 0) return
+  const match = pendingPairing.splice(index, 1)[0]
+  const openid = match.groupOpenid
+  if (state.groupIdMap == null) state.groupIdMap = {}
+  if (String(state.groupIdMap[openid] ?? '') !== String(record.groupId)) {
+    state.groupIdMap[openid] = String(record.groupId)
+    logger.info(`群号配对：${openid} → QQ 群 ${record.groupId}`)
+    persist()
+    broadcast()
+  }
+}
+
 async function handleGroupMessage({ accountId, data }) {
   const groupOpenid = String(data?.group_openid ?? '')
   if (groupOpenid.length === 0) return
@@ -366,9 +630,18 @@ async function handleGroupMessage({ accountId, data }) {
   const messageId = String(data?.id ?? '')
   const text = parseGroupMessageText(data)
 
+  // 记下来给 OneBot 配对群号用（同一句官方和 OneBot 都会收到）
+  if (text.length > 0) rememberSentText(accountId, groupOpenid, String(data?.content ?? text))
+
   // ── 违禁词自动撤回：任何人都触发（不需要管理员） ─────────────────────
   const moderated = await applyModeration({ accountId, bot, groupOpenid, data, messageId, text, author })
   if (moderated) return
+
+  // ── 问答库自动回答：任何人问都答（不需要管理员） ─────────────────────
+  if (text.length > 0 && !moderated) {
+    const answered = await tryAnswerQa({ accountId, bot, groupOpenid, data, text })
+    if (answered) return
+  }
 
   // 以下都是群管理命令：只有管理员/群主能用
   if (role !== 'admin' && role !== 'owner') return
@@ -470,15 +743,8 @@ async function handleGroupMessage({ accountId, data }) {
     } catch (error) {
       reply = `操作失败：${error instanceof Error ? error.message : String(error)}`
     }
-  } else if (isFeatureOn(accountId, groupOpenid, 'qa')) {
-    const match = matchQa(text, { loose: false })
-    if (match !== null) {
-      reply = String(match.entry.answer)
-      match.entry.hits = (Number(match.entry.hits) || 0) + 1
-      action = 'qa'
-      done = true
-    }
   }
+  // 问答库已在 handleGroupMessage 开头统一处理（任何成员都能触发），这里不再重复
   if (reply.length > 0) await safeSend(bot, groupOpenid, reply, action || 'group-command')
   if (done || reply.length > 0) {
     logEntry({
@@ -536,7 +802,7 @@ async function runAnnouncements(forceId = '') {
 setInterval(() => { void runAnnouncements().catch(() => {}) }, 60_000).unref?.()
 
 createBots()
-for (const bot of bots.values()) attachBotListeners(bot)
+// 注意：监听已经在 createBots() 里挂过，这里不能再挂一遍，否则每条消息会处理两次
 void updater.checkOnStart().then((info) => {
   if (info?.hasUpdate) logger.info(`发现新版本：${info.latest}`)
 }).catch(() => {})
@@ -673,16 +939,17 @@ function snapshot() {
     groupWelcomes: state.groupWelcomes,
     groupFeatures: state.groupFeatures,
     moderation: state.moderation,
+    qaTriggerMode: ['keyword', 'at', 'both'].includes(String(getConfig().qaTriggerMode)) ? String(getConfig().qaTriggerMode) : 'both',
+    pendingJoins: state.pendingJoins ?? [],
     moderationEvents: Array.isArray(state.moderationEvents) ? state.moderationEvents.slice(-50).reverse() : [],
     moderationStrikes: Object.entries(state.moderationStrikes ?? {}).map(([key, count]) => ({ key, count: Number(count) || 0 })).sort((a, b) => b.count - a.count).slice(0, 50),
     announcements: state.announcements,
-    pendingJoins: state.pendingJoins,
     history: state.history.slice(-80).reverse(),
     log: state.log.slice(-100).reverse(),
     stats: state.stats,
     github: auditor.github.status(),
     update: updater.status(),
-    onebot: { ...onebot.snapshot(), config: { ...getConfig().onebot } },
+    onebot: { ...onebot.snapshot(), config: { ...getConfig().onebot }, groupIdMap: { ...(state.groupIdMap ?? {}) } },
   }
 }
 
@@ -1093,25 +1360,72 @@ const server = createServer(async (req, res) => {
       const bot = bots.get(accountId)
       if (bot === null) throw new Error('找不到这个机器人账号')
       if (groupOpenid.length === 0) throw new Error('缺少群')
-      try {
-        if (messageId.length === 0) throw new Error('缺少 message_id：请引用要撤回的消息再发「撤回」，或填写消息 id')
-        await bot.recallMessage(groupOpenid, messageId)
-        logEntry({
-          accountId, accountName: bot.name, groupOpenid,
-          text: `手动撤回消息 ${messageId}`, level: 'info', kind: 'recall',
-        })
-        persist()
-        json(res, 200, { ok: true, recalled: true, messageId, state: snapshot() })
-      } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error)
-        logEntry({
-          accountId, accountName: bot.name, groupOpenid,
-          text: `撤回失败：${reason}`, level: 'error', kind: 'recall', error: reason,
-        })
-        persist()
-        // 撤回失败只显示原因
-        json(res, 200, { ok: false, recalled: false, messageId, error: reason, state: snapshot() })
+      const result = await recallMessage({ bot, accountId, groupOpenid, messageId, via: String(body.via ?? '') })
+      persist()
+      json(res, 200, { ok: result.recalled, ...result, state: snapshot() })
+      return
+    }
+
+    // ── OneBot 消息缓存（撤回他人消息时选消息用） ──────────────────────────
+    if (url.pathname === '/api/onebot-cache') {
+      const groupOpenid = String(body.groupOpenid ?? '').trim()
+      const groupId = resolveNapcatGroupId(groupOpenid)
+      if (groupId.length === 0) {
+        json(res, 200, { ok: false, error: '这个群还没对上 OneBot 群号（需要 OneBot 消息通道在线，且群里有过消息）', messages: [], state: snapshot() })
+        return
       }
+      const list = onebot.cache.get(groupId) ?? []
+      json(res, 200, {
+        ok: true,
+        groupId,
+        messages: list.slice(-40).reverse().map((item) => ({
+          messageId: item.messageId, userId: item.userId, nickname: item.nickname,
+          text: item.rawMessage.slice(0, 120), at: new Date(item.time * 1000).toISOString(),
+        })),
+        state: snapshot(),
+      })
+      return
+    }
+
+    // ── 面板审批入群申请 ─────────────────────────────────────────────────
+    if (url.pathname === '/api/join-approve') {
+      const action = String(body.action ?? '')
+      const accountId = String(body.accountId ?? '')
+      const bot = bots.get(accountId)
+      if (bot === null) throw new Error('找不到这个机器人账号')
+      const memberOpenid = String(body.memberOpenid ?? '').trim()
+      const groupOpenid = String(body.groupOpenid ?? '').trim()
+      const joinRequestId = String(body.joinRequestId ?? '').trim()
+      if (memberOpenid.length === 0 || groupOpenid.length === 0) throw new Error('缺少申请人或群')
+      const approve = action === 'approve'
+      await bot.approveJoinRequest(groupOpenid, memberOpenid, joinRequestId, approve)
+      state.pendingJoins = (state.pendingJoins ?? []).filter((item) => item.id !== String(body.id ?? ''))
+      state.history.push({
+        at: new Date().toISOString(), accountId, accountName: bot.name, groupOpenid, memberOpenid,
+        username: String(body.username ?? ''), action: approve ? 'approved' : 'declined',
+        reason: '面板审批',
+      })
+      if (state.history.length > 300) state.history = state.history.slice(-300)
+      state.stats[approve ? 'approved' : 'declined'] += 1
+      logEntry({ accountId, accountName: bot.name, groupOpenid, text: `面板${approve ? '同意' : '拒绝'} ${memberOpenid}`, level: 'info', kind: 'join-approval' })
+      persistNow()
+      broadcast()
+      json(res, 200, { ok: true, state: snapshot() })
+      return
+    }
+
+    // ── 问答触发方式 ─────────────────────────────────────────────────────
+    if (url.pathname === '/api/qa-trigger') {
+      const mode = String(body.mode ?? '')
+      if (!['keyword', 'at', 'both'].includes(mode)) throw new Error('触发方式只能是 keyword / at / both')
+      saveConfigPatch({ qaTriggerMode: mode })
+      json(res, 200, { ok: true, mode, state: snapshot() })
+      return
+    }
+
+    // ── 功能完整性自检 ───────────────────────────────────────────────────
+    if (url.pathname === '/api/selfcheck') {
+      json(res, 200, { ok: true, result: await selfCheck(), state: snapshot() })
       return
     }
 
