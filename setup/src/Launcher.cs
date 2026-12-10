@@ -339,7 +339,7 @@ namespace QQStarBotLauncher
                 Log("browser open skipped (QQSTARBOT_NO_BROWSER=1)");
                 return;
             }
-            string url = "http://127.0.0.1:" + _port.ToString() + "/";
+            string url = PanelUrl();
             try
             {
                 Process.Start(url);
@@ -504,6 +504,35 @@ namespace QQStarBotLauncher
             }
             return port;
         }
+
+        // 面板 token：打开浏览器时直接带上，否则只能停在登录页，看起来像「点了没反应」
+        internal static string ReadToken()
+        {
+            try
+            {
+                string cfg = Path.Combine(
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "QQStarBot"),
+                    "config.json");
+                if (File.Exists(cfg))
+                {
+                    string text = File.ReadAllText(cfg, Encoding.UTF8);
+                    Match m = Regex.Match(text, "\"panelToken\"\\s*:\\s*\"([^\"]+)\"");
+                    if (m.Success) return m.Groups[1].Value;
+                }
+            }
+            catch (Exception)
+            {
+            }
+            return "";
+        }
+
+        internal static string PanelUrl()
+        {
+            string url = "http://127.0.0.1:" + Program.Port.ToString() + "/";
+            string token = ReadToken();
+            if (token.Length > 0) url += "?token=" + System.Uri.EscapeDataString(token);
+            return url;
+        }
     }
 
     internal sealed class StatusForm : Form
@@ -542,7 +571,7 @@ namespace QQStarBotLauncher
             this.Controls.Add(_status);
 
             _detail = new Label();
-            _detail.Text = "访问地址：http://127.0.0.1:" + Program.Port.ToString() + "/";
+            _detail.Text = "访问地址：" + Program.PanelUrl();
             _detail.ForeColor = Color.DimGray;
             _detail.Location = new Point(18, 82);
             _detail.Size = new Size(400, 22);
@@ -556,7 +585,7 @@ namespace QQStarBotLauncher
             {
                 try
                 {
-                    Process.Start("http://127.0.0.1:" + Program.Port.ToString() + "/");
+                    Process.Start(Program.PanelUrl());
                 }
                 catch (Exception ex)
                 {
