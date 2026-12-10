@@ -1,0 +1,422 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>QQ Star Bot</title>
+<style>
+:root{color-scheme:light dark;--bg:#f4f6fb;--card:#fff;--text:#18202b;--muted:#6b7787;--line:#e4e8f0;--accent:#3b6ef6;--ok:#1a9c68;--warn:#c9820a;--err:#d94b4b}
+@media(prefers-color-scheme:dark){:root{--bg:#12161d;--card:#1c222b;--text:#eef2f7;--muted:#9aa7b6;--line:#2b3441}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1180px;margin:0 auto;padding:20px 16px 70px}
+h1{font-size:20px;margin:0 0 4px}h2{font-size:15px;margin:0 0 10px}h3{font-size:13px;margin:0 0 8px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}
+.muted{color:var(--muted);font-size:12.5px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.split{height:1px;background:var(--line);margin:12px 0}
+input,textarea,select{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:transparent;color:inherit;font:inherit}
+textarea{min-height:64px;resize:vertical}
+button{padding:7px 13px;border:0;border-radius:8px;background:var(--accent);color:#fff;font:inherit;font-weight:600;cursor:pointer}
+button.ghost{background:transparent;color:var(--text);border:1px solid var(--line)}
+button.sm{padding:5px 9px;font-size:12px}
+button:disabled{opacity:.5;cursor:not-allowed}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+.tabs button{background:transparent;color:var(--muted);border:1px solid var(--line)}
+.tabs button.on{background:var(--accent);color:#fff;border-color:var(--accent)}
+.badge{font-size:11.5px;padding:2px 8px;border-radius:99px;background:rgba(59,110,246,.13);color:var(--accent);white-space:nowrap}
+.badge.ok{background:rgba(26,156,104,.13);color:var(--ok)}
+.badge.warn{background:rgba(201,130,10,.15);color:var(--warn)}
+.badge.err{background:rgba(217,75,75,.13);color:var(--err)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}
+.mono{font-family:ui-monospace,Consolas,monospace;font-size:12px;word-break:break-all}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);vertical-align:middle}
+th{font-weight:600;color:var(--muted);font-size:12px}
+.grp-name{font-weight:600}
+.list{list-style:none;padding:0;margin:8px 0 0;display:grid;gap:6px;max-height:320px;overflow:auto}
+.list li{border:1px solid var(--line);border-radius:8px;padding:7px 9px;font-size:12.5px}
+.toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#222c3a;color:#fff;padding:9px 15px;border-radius:9px;display:none;z-index:9;max-width:90vw}
+.check{display:flex;gap:8px;align-items:center;font-size:13px}
+.check input{width:auto}
+.hide{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <div class="card">
+    <h1>QQ Star Bot <span class="muted" id="ver"></span></h1>
+    <div class="muted">按 GitHub star 自动审核入群申请。一个程序可以同时登录两个机器人账号，每个群各自配置自己的 GitHub 项目，互不影响。</div>
+    <div class="row" style="margin-top:10px" id="statRow"></div>
+  </div>
+
+  <div class="tabs" id="tabs">
+    <button data-tab="bots" class="on">机器人账号</button>
+    <button data-tab="groups">群与项目</button>
+    <button data-tab="texts">提示文案</button>
+    <button data-tab="records">审核记录</button>
+    <button data-tab="logs">运行日志</button>
+  </div>
+
+  <section id="tab-bots" class="on">
+    <div class="grid" id="botCards"></div>
+  </section>
+
+  <section id="tab-groups">
+    <div class="card">
+      <h2>每个群独立设置</h2>
+      <div class="muted">每个群一个 GitHub 项目，填哪个就查哪个。「启用审核」打开后，入群申请会先核对申请人填的 GitHub 用户名，再查他有没有给这个项目点 star；都通过就自动同意入群。</div>
+      <div class="row" style="margin-top:10px">
+        <button class="ghost sm" id="addGroupBtn">手动登记一个群</button>
+        <button class="ghost sm" id="reloadBtn">刷新</button>
+      </div>
+      <div id="addGroupBox" class="hide" style="margin-top:10px">
+        <div class="grid">
+          <label class="muted">归属账号<select id="agAccount"></select></label>
+          <label class="muted">group_openid<input id="agOpenid" placeholder="官方群 openid"></label>
+          <label class="muted">群名（备注）<input id="agName" placeholder="例如：摸鱼群"></label>
+        </div>
+        <div class="row" style="margin-top:8px"><button class="sm" id="agSave">登记</button><button class="ghost sm" id="agCancel">取消</button></div>
+      </div>
+      <div class="split"></div>
+      <table>
+        <thead><tr><th style="width:130px">账号</th><th>群</th><th style="width:190px">GitHub 项目</th><th style="width:110px">审核</th><th style="width:150px">操作</th></tr></thead>
+        <tbody id="groupRows"></tbody>
+      </table>
+      <div class="muted" id="groupEmpty" style="margin-top:10px">还没有登记任何群。把机器人拉进群后会自动登记，也可以点上面的「手动登记一个群」。</div>
+    </div>
+  </section>
+
+  <section id="tab-texts">
+    <div class="card">
+      <h2>入群提示文案</h2>
+      <div class="muted">可用占位符：<span class="mono">{user}</span> GitHub 用户名、<span class="mono">{repo}</span> 项目链接、<span class="mono">{group}</span> 群名、<span class="mono">{account}</span> 账号名。文案会发到群里。</div>
+      <div class="split"></div>
+      <label class="muted">① 对方没填 GitHub username
+        <textarea id="tNeedUser"></textarea>
+      </label>
+      <label class="muted" style="display:block;margin-top:10px">② GitHub 上找不到这个用户
+        <textarea id="tMissing"></textarea>
+      </label>
+      <label class="muted" style="display:block;margin-top:10px">③ 没给项目点 star
+        <textarea id="tNeedStar"></textarea>
+      </label>
+      <div class="row" style="margin-top:12px"><button id="saveTexts">保存文案</button></div>
+    </div>
+    <div class="card">
+      <h2>GitHub token（可选）</h2>
+      <div class="muted">不填也能用（未登录额度 60 次/小时，够小群用）。填一个只读的 personal access token 可以到 5000 次/小时。</div>
+      <div class="row" style="margin-top:10px">
+        <input id="ghToken" placeholder="ghp_xxx（留空表示不修改）" style="flex:1 1 260px">
+        <button class="sm" id="saveGhToken">保存</button>
+        <button class="ghost sm" id="clearGhToken">清除</button>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <label class="check"><input type="checkbox" id="autoRegister"> 机器人被拉进新群时自动登记（默认关闭审核）</label>
+        <button class="sm ghost" id="saveAutoRegister">保存</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2>核对工具</h2>
+      <div class="muted">填一个 GitHub 用户名和项目链接，直接看核对结果（不会真的审批任何人）。</div>
+      <div class="row" style="margin-top:10px">
+        <input id="testUser" placeholder="GitHub username，例如 octocat" style="flex:1 1 200px">
+        <input id="testRepo" placeholder="https://github.com/owner/repo" style="flex:1 1 240px">
+        <button class="sm" id="testBtn">核对</button>
+      </div>
+      <pre class="mono" id="testOut" style="margin-top:10px;white-space:pre-wrap"></pre>
+    </div>
+  </section>
+
+  <section id="tab-records">
+    <div class="card">
+      <h2>审核记录 <button class="ghost sm" id="clearHistory" style="float:right">清空</button></h2>
+      <ul class="list" id="historyList"></ul>
+      <div class="muted" id="historyEmpty">还没有记录</div>
+    </div>
+  </section>
+
+  <section id="tab-logs">
+    <div class="card">
+      <h2>运行日志 <button class="ghost sm" id="clearLog" style="float:right">清空</button></h2>
+      <ul class="list" id="logList"></ul>
+    </div>
+  </section>
+</main>
+<div class="toast" id="toast"></div>
+<script>
+var TOKEN = '__TOKEN__';
+var state = null;
+var busy = false;
+function $(id) { return document.getElementById(id); }
+function esc(value) {
+  return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
+    return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch];
+  });
+}
+function toast(message, ok) {
+  var box = $('toast');
+  box.textContent = message;
+  box.style.background = ok === false ? '#b83b3b' : '#222c3a';
+  box.style.display = message ? 'block' : 'none';
+  clearTimeout(window.__toastTimer);
+  window.__toastTimer = setTimeout(function () { box.style.display = 'none'; }, 2800);
+}
+function api(path, body) {
+  return fetch(path + '?token=' + encodeURIComponent(TOKEN), {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  }).then(function (response) {
+    return response.json().catch(function () { return { ok: false, error: 'HTTP ' + response.status }; }).then(function (data) {
+      if (!response.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + response.status));
+      return data;
+    });
+  });
+}
+function act(fn, okMessage) {
+  if (busy) return;
+  busy = true;
+  fn().then(function (result) {
+    if (result && result.state) { state = result.state; render(); }
+    if (okMessage) toast(okMessage, true);
+    return result;
+  }).catch(function (error) {
+    toast(error.message, false);
+  }).then(function () { busy = false; });
+}
+function statusBadge(status) {
+  var map = { connected: ['ok', '已连接'], connecting: ['warn', '连接中'], error: ['err', '连接失败'], stopped: ['', '未连接'] };
+  var item = map[status] || ['', status];
+  return '<span class="badge ' + item[0] + '">' + esc(item[1]) + '</span>';
+}
+function renderStats() {
+  if (!state) return;
+  var accounts = state.accounts || [];
+  var connected = accounts.filter(function (item) { return item.status && item.status.state === 'connected'; }).length;
+  var configured = accounts.filter(function (item) { return item.configured; }).length;
+  var groups = accounts.reduce(function (sum, item) { return sum + (item.groups ? item.groups.length : 0); }, 0);
+  var enabledGroups = accounts.reduce(function (sum, item) {
+    return sum + (item.groups || []).filter(function (g) { return g.starEnabled; }).length;
+  }, 0);
+  $('ver').textContent = 'v' + state.version;
+  $('statRow').innerHTML = [
+    '<span class="badge ' + (connected > 0 ? 'ok' : '') + '">在线账号 ' + connected + '/' + accounts.length + '</span>',
+    '<span class="badge">已配置账号 ' + configured + '</span>',
+    '<span class="badge">已登记群 ' + groups + '</span>',
+    '<span class="badge ' + (enabledGroups > 0 ? 'ok' : 'warn') + '">开启审核 ' + enabledGroups + '</span>',
+    '<span class="badge">审核 ' + (state.stats.checked || 0) + ' 次 · 通过 ' + (state.stats.approved || 0) + ' · 未通过 ' + (state.stats.declined || 0) + '</span>',
+    '<span class="badge">GitHub 剩余额度 ' + (state.github && state.github.remaining != null ? state.github.remaining : '未知') + '</span>'
+  ].join('');
+}
+function renderBots() {
+  if (!state) return;
+  var html = state.accounts.map(function (item) {
+    var status = (item.status && item.status.state) || 'stopped';
+    var botName = (item.status && item.status.botInfo && item.status.botInfo.username) || '';
+    return '<div class="card">'
+      + '<div class="row" style="justify-content:space-between"><h2 style="margin:0">' + esc(item.name || item.id) + '</h2>' + statusBadge(status) + '</div>'
+      + '<div class="muted mono" style="margin-top:4px">AppID：' + esc(item.appId || '（未填）') + (botName ? ' · 上线账号：' + esc(botName) : '') + '</div>'
+      + '<div class="split"></div>'
+      + '<label class="muted">AppID<input data-cred="appId" data-id="' + esc(item.id) + '" value="' + esc(item.appId || '') + '" placeholder="QQ 开放平台的 AppID"></label>'
+      + '<label class="muted" style="display:block;margin-top:8px">AppSecret<input data-cred="appSecret" data-id="' + esc(item.id) + '" type="password" placeholder="' + (item.hasSecret ? '已保存（留空不修改）' : 'AppSecret') + '"></label>'
+      + '<label class="check" style="margin-top:10px"><input type="checkbox" data-cred="enabled" data-id="' + esc(item.id) + '" ' + (item.enabled ? 'checked' : '') + '> 启用这个账号（程序启动时自动连接）</label>'
+      + '<div class="row" style="margin-top:12px">'
+      + '<button class="sm" data-save-cred="' + esc(item.id) + '">保存并连接</button>'
+      + '<button class="ghost sm" data-stop="' + esc(item.id) + '">断开</button>'
+      + '</div>'
+      + (item.status && item.status.lastError ? '<div class="muted" style="margin-top:8px;color:var(--err)">' + esc(item.status.lastError) + '</div>' : '')
+      + '</div>';
+  }).join('');
+  $('botCards').innerHTML = html;
+}
+function renderGroups() {
+  if (!state) return;
+  var rows = [];
+  var accounts = state.accounts || [];
+  accounts.forEach(function (account) {
+    (account.groups || []).forEach(function (group) {
+      rows.push(
+        '<tr data-account="' + esc(group.accountId) + '" data-openid="' + esc(group.groupOpenid) + '">'
+        + '<td>' + esc(account.name || account.id) + '</td>'
+        + '<td><div class="grp-name">' + esc(group.name || '（未命名）') + '</div>'
+        + '<div class="mono muted">' + esc(group.groupOpenid) + '</div>'
+        + '<div class="muted">审核 ' + (group.stats ? group.stats.checks : 0) + ' 次 · 通过 ' + (group.stats ? group.stats.approved : 0) + '</div></td>'
+        + '<td><input data-repo="' + esc(group.accountId) + '|' + esc(group.groupOpenid) + '" value="' + esc(group.repoUrl || '') + '" placeholder="https://github.com/owner/repo">'
+        + (group.repoSlug ? '<div class="mono muted" style="margin-top:4px">' + esc(group.repoSlug) + '</div>' : '<div class="muted" style="margin-top:4px">未填项目</div>')
+        + '</td>'
+        + '<td><label class="check"><input type="checkbox" data-toggle="' + esc(group.accountId) + '|' + esc(group.groupOpenid) + '" ' + (group.starEnabled ? 'checked' : '') + '> ' + (group.starEnabled ? '已开启' : '关闭') + '</label></td>'
+        + '<td><button class="sm" data-save-group="' + esc(group.accountId) + '|' + esc(group.groupOpenid) + '">保存</button>'
+        + ' <button class="ghost sm" data-remove-group="' + esc(group.accountId) + '|' + esc(group.groupOpenid) + '">移除</button></td>'
+        + '</tr>'
+      );
+    });
+  });
+  $('groupRows').innerHTML = rows.join('');
+  $('groupEmpty').style.display = rows.length ? 'none' : 'block';
+  var options = accounts.map(function (item) {
+    return '<option value="' + esc(item.id) + '">' + esc(item.name || item.id) + '</option>';
+  }).join('');
+  if ($('agAccount')) $('agAccount').innerHTML = options;
+}
+function renderTexts() {
+  if (!state) return;
+  var texts = state.config.texts || {};
+  if (document.activeElement !== $('tNeedUser')) $('tNeedUser').value = texts.needUsername || '';
+  if (document.activeElement !== $('tMissing')) $('tMissing').value = texts.userMissing || '';
+  if (document.activeElement !== $('tNeedStar')) $('tNeedStar').value = texts.needStar || '';
+  $('autoRegister').checked = state.config.autoRegisterGroups !== false;
+  $('ghToken').placeholder = state.config.hasGithubToken ? '已设置（留空不修改）' : 'ghp_xxx（可选）';
+}
+function renderHistory() {
+  if (!state) return;
+  var actionLabel = {
+    approved: '已自动同意', 'approve-failed': '同意失败', 'need-username': '缺 GitHub 用户名',
+    'user-missing': 'GitHub 无此用户', 'not-starred': '未 star', 'bad-repo': '项目链接错误', network: '核对出错'
+  };
+  var list = (state.history || []).map(function (item) {
+    var label = actionLabel[item.action] || item.action;
+    var cls = item.action === 'approved' ? 'ok' : (item.action === 'approve-failed' || item.action === 'network' ? 'err' : 'warn');
+    return '<li><div class="row" style="justify-content:space-between"><span><span class="badge ' + cls + '">' + esc(label) + '</span> '
+      + esc(item.username || item.memberOpenid || '') + (item.github ? ' → ' + esc(item.github) : '') + '</span>'
+      + '<span class="muted">' + esc(new Date(item.at).toLocaleString('zh-CN', { hour12: false })) + '</span></div>'
+      + '<div class="muted">' + esc(item.accountName || '') + ' · ' + esc(item.groupName || item.groupOpenid || '')
+      + (item.repo ? ' · ' + esc(item.repo) : '') + (item.message ? ' · ' + esc(item.message) : '') + '</div></li>';
+  });
+  $('historyList').innerHTML = list.join('');
+  $('historyEmpty').style.display = list.length ? 'none' : 'block';
+}
+function renderLogs() {
+  if (!state) return;
+  $('logList').innerHTML = (state.log || []).map(function (item) {
+    var color = item.level === 'error' ? 'var(--err)' : item.level === 'warn' ? 'var(--warn)' : 'inherit';
+    return '<li><span class="muted">' + esc(new Date(item.at).toLocaleString('zh-CN', { hour12: false })) + '</span> '
+      + '<span style="color:' + color + '">' + esc(item.text || '') + '</span>'
+      + (item.accountName ? ' <span class="muted">· ' + esc(item.accountName) + '</span>' : '') + '</li>';
+  }).join('');
+}
+function render() {
+  renderStats();
+  renderBots();
+  renderGroups();
+  renderTexts();
+  renderHistory();
+  renderLogs();
+}
+
+$('tabs').addEventListener('click', function (event) {
+  var button = event.target.closest('button[data-tab]');
+  if (!button) return;
+  [].forEach.call(document.querySelectorAll('#tabs button'), function (item) { item.classList.toggle('on', item === button); });
+  [].forEach.call(document.querySelectorAll('section'), function (section) { section.classList.toggle('on', section.id === 'tab-' + button.dataset.tab); });
+});
+
+document.addEventListener('click', function (event) {
+  var button = event.target.closest('button');
+  if (!button) return;
+  if (button.dataset.saveCred) {
+    var id = button.dataset.saveCred;
+    var appIdInput = document.querySelector('[data-cred="appId"][data-id="' + id + '"]');
+    var secretInput = document.querySelector('[data-cred="appSecret"][data-id="' + id + '"]');
+    var enabledInput = document.querySelector('[data-cred="enabled"][data-id="' + id + '"]');
+    act(function () {
+      return api('/api/account-credentials', {
+        accountId: id,
+        appId: appIdInput ? appIdInput.value : '',
+        appSecret: secretInput ? secretInput.value : '',
+        enabled: enabledInput ? enabledInput.checked : false,
+      });
+    }, '已保存');
+    return;
+  }
+  if (button.dataset.stop) {
+    act(function () { return api('/api/account', { action: 'stop', accountId: button.dataset.stop }); }, '已断开');
+    return;
+  }
+  if (button.dataset.saveGroup) {
+    var key = button.dataset.saveGroup.split('|');
+    var repoInput = document.querySelector('[data-repo="' + button.dataset.saveGroup + '"]');
+    var toggleInput = document.querySelector('[data-toggle="' + button.dataset.saveGroup + '"]');
+    act(function () {
+      return api('/api/group', {
+        action: 'save',
+        accountId: key[0],
+        groupOpenid: key[1],
+        repoUrl: repoInput ? repoInput.value : '',
+        starEnabled: toggleInput ? toggleInput.checked : false,
+      });
+    }, '已保存');
+    return;
+  }
+  if (button.dataset.removeGroup) {
+    var parts = button.dataset.removeGroup.split('|');
+    if (!confirm('移除这个群的登记？（不影响 QQ 群本身）')) return;
+    act(function () { return api('/api/group', { action: 'remove', accountId: parts[0], groupOpenid: parts[1] }); }, '已移除');
+    return;
+  }
+});
+
+$('addGroupBtn').onclick = function () { $('addGroupBox').classList.toggle('hide'); };
+$('agCancel').onclick = function () { $('addGroupBox').classList.add('hide'); };
+$('agSave').onclick = function () {
+  act(function () {
+    return api('/api/group', {
+      action: 'add',
+      accountId: $('agAccount').value,
+      groupOpenid: $('agOpenid').value.trim(),
+      name: $('agName').value.trim(),
+    });
+  }, '已登记');
+  $('addGroupBox').classList.add('hide');
+};
+$('reloadBtn').onclick = function () {
+  api('/api/state').then(function (data) { state = data; render(); toast('已刷新', true); }).catch(function (e) { toast(e.message, false); });
+};
+$('saveTexts').onclick = function () {
+  act(function () {
+    return api('/api/config', {
+      texts: { needUsername: $('tNeedUser').value, userMissing: $('tMissing').value, needStar: $('tNeedStar').value },
+    });
+  }, '文案已保存');
+};
+$('saveGhToken').onclick = function () {
+  act(function () { return api('/api/config', { githubToken: $('ghToken').value.trim() }); }, '已保存');
+  $('ghToken').value = '';
+};
+$('clearGhToken').onclick = function () {
+  act(function () { return api('/api/config', { clearGithubToken: true }); }, '已清除');
+};
+$('saveAutoRegister').onclick = function () {
+  act(function () { return api('/api/config', { autoRegisterGroups: $('autoRegister').checked }); }, '已保存');
+};
+$('testBtn').onclick = function () {
+  $('testOut').textContent = '核对中…';
+  api('/api/test', { username: $('testUser').value.trim(), repoUrl: $('testRepo').value.trim() })
+    .then(function (data) { $('testOut').textContent = JSON.stringify(data.result, null, 2); })
+    .catch(function (error) { $('testOut').textContent = error.message; });
+};
+$('clearHistory').onclick = function () { act(function () { return api('/api/clear-history', {}); }, '已清空记录'); };
+$('clearLog').onclick = function () { act(function () { return api('/api/clear-log', {}); }, '已清空日志'); };
+
+api('/api/state').then(function (data) { state = data; render(); }).catch(function (error) {
+  toast('读取状态失败：' + error.message, false);
+});
+
+// 实时刷新：服务端有变化就重新拉一次状态（节流 800ms）
+var pending = false;
+try {
+  var source = new EventSource('/api/stream?token=' + encodeURIComponent(TOKEN));
+  source.onmessage = function () {
+    if (pending) return;
+    pending = true;
+    setTimeout(function () {
+      pending = false;
+      api('/api/state').then(function (data) { state = data; render(); }).catch(function () {});
+    }, 800);
+  };
+} catch (error) { /* 不支持 SSE 时退回手动刷新 */ }
+setInterval(function () {
+  api('/api/state').then(function (data) { state = data; render(); }).catch(function () {});
+}, 15000);
+</script>
+</body>
+</html>
