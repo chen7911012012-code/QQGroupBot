@@ -128,7 +128,9 @@ async function main() {
   // 安装器源码和构建脚本（不带 dist / build / payload）
   if (existsSync(SETUP_ROOT)) {
     for (const rel of collect(SETUP_ROOT)) {
-      if (rel.startsWith('src/') || rel === 'build.mjs' || rel === 'README.md') targets.push({ rel: `setup/${rel}`, root: SETUP_ROOT })
+      if (rel.startsWith('src/') || rel === 'build.mjs' || rel === 'README.md') {
+        targets.push({ rel: `setup/${rel}`, root: SETUP_ROOT })
+      }
     }
   }
 
