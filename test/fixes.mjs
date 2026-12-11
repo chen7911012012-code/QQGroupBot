@@ -128,7 +128,8 @@ await later(900)
 const checkinMsgs = sentMessages.filter((m) => String(m.body?.markdown?.content ?? '').includes('签到成功'))
 check('签到发出了带图片的 Markdown 消息', checkinMsgs.length === 1, JSON.stringify(sentMessages.map((m) => m.body)))
 const md = String(checkinMsgs[0]?.body?.markdown?.content ?? '')
-check('签到消息里同时有图片和文字', md.includes('![') && md.includes('https://img.example.com') && md.includes('签到成功'), md.slice(0, 160))
+// 精选池优先：图走本机 /checkin/ 静态路由（公网地址来拉），不再是外部 waifu 图源
+check('签到消息里同时有图片和文字', md.includes('![') && /https?:\/\/[^\s)]+\/checkin\//.test(md) && md.includes('签到成功'), md.slice(0, 160))
 check('签到没有拆成两条消息', sentMessages.filter((m) => String(m.body?.content ?? '').includes('签到')).length === 0,
   JSON.stringify(sentMessages.map((m) => m.body?.content)))
 check('签到用的是 msg_type=2（Markdown）', checkinMsgs[0]?.body?.msg_type === 2, String(checkinMsgs[0]?.body?.msg_type))
@@ -139,7 +140,18 @@ emit('签到', { id: 'CK2' })
 await later(900)
 const againMsgs = sentMessages.filter((m) => String(m.body?.markdown?.content ?? '').includes('已经签到过'))
 check('重复签到也合成一条消息', againMsgs.length === 1, JSON.stringify(sentMessages.map((m) => m.body)))
-check('重复签到沿用同一张图', String(againMsgs[0]?.body?.markdown?.content ?? '').includes('https://img.example.com'))
+const firstImage = (/!\[[^\]]*\]\(([^)]+)\)/.exec(md) || [])[1] ?? ''
+const againImage = (/!\[[^\]]*\]\(([^)]+)\)/.exec(String(againMsgs[0]?.body?.markdown?.content ?? '')) || [])[1] ?? ''
+check('重复签到沿用同一张图', firstImage.length > 0 && firstImage === againImage, `${firstImage} vs ${againImage}`)
+// 精选池静态路由：QQ 平台要靠它拉到图；同时必须挡住目录穿越
+if (firstImage) {
+  const poolPath = new URL(firstImage).pathname
+  const poolRes = await realFetch(`http://127.0.0.1:18990${poolPath}`)
+  check('精选池图片能通过 /checkin/ 取到', poolRes.status === 200 && String(poolRes.headers.get('content-type') ?? '').startsWith('image/'),
+    `status=${poolRes.status} type=${poolRes.headers.get('content-type')}`)
+  const traversalRes = await realFetch('http://127.0.0.1:18990/checkin/..%2F..%2Fconfig.json')
+  check('/checkin/ 挡掉目录穿越', traversalRes.status === 404, `status=${traversalRes.status}`)
+}
 
 // ── 2. 撤回：只回一条提示 ──────────────────────────────────────────────
 sentMessages.length = 0
