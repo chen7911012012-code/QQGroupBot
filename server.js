@@ -9,7 +9,7 @@
  */
 
 import { createServer } from 'node:http'
-import { readFileSync, appendFileSync, existsSync } from 'node:fs'
+import { readFileSync, appendFileSync, existsSync, readdirSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { connect as netConnect } from 'node:net'
 import { networkInterfaces } from 'node:os'
@@ -33,6 +33,8 @@ const APP_DIR = dirname(fileURLToPath(import.meta.url))
 const VERSION = (() => {
   try { return String(JSON.parse(readFileSync(join(APP_DIR, 'package.json'), 'utf8')).version || '1.0.0') } catch { return '1.0.0' }
 })()
+/** 签到精选池：人挑过的图，签到优先从这里抽（跟 DSH 插件共用同一批图）。 */
+const CHECKIN_POOL_DIR = join(APP_DIR, 'assets', 'checkin-pool')
 
 const logger = {
   info: (msg) => console.log(`${new Date().toISOString()} ${msg}`),
@@ -57,6 +59,115 @@ function persistNow() {
 
 // ── 账号管理 ────────────────────────────────────────────────────────────────
 const bots = new Map()
+let onebotGroupsCache = []
+let onebotSyncStats = { total: 0, mapped: 0, created: 0, at: 0, error: '' }
+const memberIdMap = () => {
+  if (state.memberIdMap === null || typeof state.memberIdMap !== 'object') state.memberIdMap = {}
+  return state.memberIdMap
+}
+
+function configuredAccountId() {
+  const configured = getConfig().onebot?.accountId
+  if (configured && getConfig().accounts.some((item) => item.id === configured && item.appId && item.appSecret)) return configured
+  return getConfig().accounts.find((item) => item.appId && item.appSecret)?.id ?? ''
+}
+
+function findGroupByGroupId(accountId, groupId) {
+  const id = String(groupId ?? '')
+  if (id.length === 0) return null
+  return state.groups.find((item) => item.accountId === accountId && String(item.groupId ?? '') === id) ?? null
+}
+
+function findOfficialGroupByGroupId(groupId) {
+  const id = String(groupId ?? '')
+  if (id.length === 0) return null
+  // OneBot 群号只能确认“官方群存在”，openid 必须仍以官方事件/映射为准，不能伪造
+  const mapped = Object.entries(state.groupIdMap ?? {}).find(([, value]) => String(value) === id)
+  if (mapped) return state.groups.find((item) => item.groupOpenid === mapped[0]) ?? null
+  return null
+}
+
+function setGroupIdMapping(accountId, groupOpenid, groupId) {
+  const openid = String(groupOpenid ?? '')
+  const id = String(groupId ?? '')
+  if (openid.length === 0 || id.length === 0) return
+  if (state.groupIdMap === null || typeof state.groupIdMap !== 'object') state.groupIdMap = {}
+  state.groupIdMap[openid] = id
+  const group = findGroup(state, accountId, openid)
+  if (group !== null) {
+    group.groupId = id
+    group.source = String(group.groupOpenid).startsWith('onebot:') ? 'onebot' : 'both'
+  }
+}
+
+function registerOneBotGroups(groups, requestedAccountId = '') {
+  const accountId = requestedAccountId || configuredAccountId()
+  if (accountId.length === 0) {
+    logger.warn('OneBot 已拉到群，但还没有配置官方机器人账号，暂时无法归属群')
+    return { total: groups.length, mapped: 0, created: 0 }
+  }
+  let mapped = 0
+  let created = 0
+  for (const raw of groups) {
+    const groupId = String(raw?.group_id ?? '').trim()
+    if (groupId.length === 0) continue
+    const name = String(raw?.group_name ?? raw?.name ?? '').trim().slice(0, 60)
+    let group = findGroupByGroupId(accountId, groupId)
+    if (group === null) {
+      // 老数据可能只有 openid→群号映射
+      const mappedEntry = Object.entries(state.groupIdMap ?? {}).find(([, id]) => String(id) === groupId)
+      if (mappedEntry) group = findGroup(state, accountId, mappedEntry[0]) ?? null
+    }
+    if (group === null && name.length > 0) {
+      // 官方事件登记过同名群：唯一匹配时才认，避免串群
+      const sameName = state.groups.filter((item) => item.accountId === accountId && !item.groupId && item.name === name)
+      if (sameName.length === 1) group = sameName[0]
+    }
+    if (group === null) {
+      group = {
+        id: `grp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        accountId,
+        groupOpenid: `onebot:${groupId}`,
+        groupId,
+        name,
+        source: 'onebot',
+        starEnabled: false,
+        repoUrl: '',
+        pageToken: newToken(),
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      }
+      state.groups.push(group)
+      created += 1
+    } else {
+      mapped += 1
+    }
+    group.groupId = groupId
+    group.source = String(group.groupOpenid).startsWith('onebot:') ? 'onebot' : 'both'
+    if (name.length > 0) group.name = name
+    group.memberCount = Number(raw?.member_count) || group.memberCount || 0
+    group.maxMemberCount = Number(raw?.max_member_count) || group.maxMemberCount || 0
+    group.ownerId = String(raw?.owner_id ?? group.ownerId ?? '')
+    group.joinedAt = Number(raw?.group_create_time) || group.joinedAt || 0
+    group.avatarUrl = String(raw?.avatar_url ?? group.avatarUrl ?? '')
+    group.syncedAt = new Date().toISOString()
+    group.syncError = ''
+    setGroupIdMapping(accountId, group.groupOpenid, groupId)
+  }
+  onebotGroupsCache = groups
+  onebotSyncStats = { total: groups.length, mapped, created, at: Date.now(), error: '' }
+  persistNow()
+  broadcast()
+  logger.info(`OneBot 群列表：${groups.length} 个，匹配 ${mapped} 个，新登记 ${created} 个`)
+  return onebotSyncStats
+}
+
+async function syncOneBotGroups() {
+  if (onebot.status.channelConnected !== true) throw new Error('OneBot 消息通道未连接')
+  const groups = await onebot.getGroupList()
+  const stats = registerOneBotGroups(groups)
+  return { ok: true, ...stats, state: snapshot() }
+}
 
 function createBots() {
   const config = getConfig()
@@ -107,6 +218,10 @@ const auditor = new JoinAuditor({
   saveState: (next) => { state = next; persist() },
   botManager: { get: (id) => bots.get(id) ?? null, list: () => [...bots.values()] },
   logger,
+  groupActions: {
+    sendText: (args) => sendTextToGroup(args),
+    approveJoin: (args) => approveJoinWithFallback(args),
+  },
 })
 
 const updater = createUpdater({
@@ -121,7 +236,13 @@ const onebot = new OneBotManager({
   logger,
 })
 onebot.setConfigSaver((patch) => saveConfigPatch(patch))
+onebot.onGroups = (groups) => registerOneBotGroups(groups)
 onebot.start()
+setInterval(() => {
+  if (onebot.status.channelConnected === true && getConfig().onebot?.groupSyncEnabled !== false) {
+    void onebot.syncGroups().catch((error) => logger.warn(`群列表同步失败：${error.message}`))
+  }
+}, Math.max(60, Number(getConfig().onebot?.groupSyncIntervalSec) || 300) * 1000).unref?.()
 
 // ── QA 关键词匹配（本地，无外部 LLM） ──────────────────────────────────────
 function normalizeText(text) {
@@ -234,8 +355,7 @@ function logEntry(entry) {
 }
 async function safeSend(bot, groupOpenid, text, kind) {
   try {
-    const result = await bot.sendGroupText(groupOpenid, text)
-    rememberSentMessage(bot.id, groupOpenid, result)
+    await sendTextToGroup({ accountId: bot.id, bot, groupOpenid, text })
     logEntry({ accountId: bot.id, accountName: bot.name, groupOpenid, text, level: 'info', kind })
     return true
   } catch (error) {
@@ -253,6 +373,16 @@ async function handleMemberAdd({ accountId, data }) {
   const bot = bots.get(accountId)
   if (bot === null) return
   const memberName = String(data?.username ?? data?.member_nickname ?? memberOpenid)
+  const group = findGroup(state, accountId, groupOpenid)
+  if (group === null) {
+    state.groups.push({
+      id: `grp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      accountId, groupOpenid, groupId: resolveNapcatGroupId(groupOpenid), name: groupOpenid,
+      source: groupOpenid.startsWith('onebot:') ? 'onebot' : 'official',
+      starEnabled: false, repoUrl: '', pageToken: newToken(), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    })
+    persistNow()
+  }
 
   // 入群人机验证：开启的群先把人拦住，验证通过才算真正进群
   if (memberOpenid.length > 0) {
@@ -529,18 +659,23 @@ function verifyImageUrl(id) {
  */
 async function handleJoinVerify({ accountId, bot, groupOpenid, memberOpenid, memberName }) {
   if (!isFeatureOn(accountId, groupOpenid, 'joinVerify')) return false
+  const rule = state.joinVerifyRules?.[groupKey(accountId, groupOpenid)] ?? {}
+  const failAction = rule.failAction === 'mute' ? 'mute' : 'kick'
+  const muteMinutes = Number(rule.muteMinutes) || 60
   const entry = startVerification(accountId, groupOpenid, memberOpenid, memberName)
+  entry.failAction = failAction
+  entry.muteMinutes = muteMinutes
   const url = verifyImageUrl(entry.id)
   const text = [
     `欢迎 ${memberName || '新成员'} 进群！`,
-    `请在 2 分钟内 @我 回复图片里的 6 位验证码（答错 2 次会被移出）。`,
+    `请在 2 分钟内 @我 回复图片里的 6 位验证码（答错 2 次会被${failAction === 'mute' ? `禁言 ${muteMinutes} 分钟` : '移出'}）。`,
   ].join('\n')
   try {
-    await bot.sendGroupRich(groupOpenid, text, { url, width: 320, height: 128, alt: '验证码', mention: memberOpenid })
+    const adapter = botForGroup(accountId, groupOpenid) ?? bot
+    await adapter.sendGroupRich(groupOpenid, text, { url, width: 320, height: 128, alt: '验证码', mention: memberOpenid })
     entry.sent = true
   } catch (error) {
     logger.warn(`发验证码失败：${error instanceof Error ? error.message : String(error)}`)
-    // 发不出去就不卡人，直接放行
     verifications.delete(entry.id)
     return false
   }
@@ -577,14 +712,14 @@ async function tryVerifyCode({ accountId, bot, groupOpenid, data, text }) {
   entry.failures += 1
   if (entry.failures >= VERIFY_MAX_FAIL) {
     verifications.delete(entry.id)
-    const action = String(getConfig().joinVerifyFailAction ?? 'kick')
+    const action = entry.failAction || String(getConfig().joinVerifyFailAction ?? 'kick')
+    const minutes = entry.muteMinutes || Number(getConfig().joinVerifyMuteMinutes) || 60
     try {
       if (action === 'mute') {
-        const minutes = Number(getConfig().joinVerifyMuteMinutes) || 60
-        await bot.muteMember(groupOpenid, memberOpenid, minutes)
+        await muteMemberWithFallback({ accountId, bot, groupOpenid, memberOpenid, minutes })
         await safeSend(bot, groupOpenid, `${name} 验证失败 ${entry.failures} 次，已禁言 ${minutes} 分钟。`, 'join-verify')
       } else {
-        await bot.kickMember(groupOpenid, memberOpenid)
+        await kickMemberWithFallback({ accountId, bot, groupOpenid, memberOpenid })
         await safeSend(bot, groupOpenid, `${name} 验证失败 ${entry.failures} 次，已移出群聊。`, 'join-verify')
       }
     } catch (error) {
@@ -1147,8 +1282,60 @@ function checkinBlessing(dayKey) {
   return CHECKIN_BLESSINGS[hash % CHECKIN_BLESSINGS.length]
 }
 
-/** 取一张签到配图（公开图源，失败就只发文字）。 */
-async function fetchCheckinImage() {
+/**
+ * 加载签到精选池（`assets/checkin-pool/index.json`）。
+ *
+ * 用户拿 42 张真实候选做过人工判定：tag 和 booru 评分都预测不了「画得好不好」
+ * （他选中的图平均分反而更低），所以「好看」交给人挑，代码只负责从池子里抽。
+ * 池子里的图由静态路由 `/checkin/<file>` 提供，QQ 平台要走公网地址来拉。
+ */
+function loadCheckinPool() {
+  try {
+    const indexPath = join(CHECKIN_POOL_DIR, 'index.json')
+    if (!existsSync(indexPath)) return []
+    const raw = JSON.parse(readFileSync(indexPath, 'utf8').replace(/^\uFEFF/, ''))
+    const entries = Array.isArray(raw) ? raw : (Array.isArray(raw?.images) ? raw.images : [])
+    return entries
+      .map((entry) => {
+        const file = String(entry?.file ?? '').trim()
+        if (!file || file.includes('..') || /[/\\]/.test(file)) return null
+        if (!existsSync(join(CHECKIN_POOL_DIR, file))) return null
+        return {
+          file,
+          character: String(entry?.character ?? ''),
+          work: String(entry?.work ?? ''),
+          width: Number(entry?.width) || 0,
+          height: Number(entry?.height) || 0,
+        }
+      })
+      .filter(Boolean)
+  } catch {
+    return []
+  }
+}
+
+/** 取一张没用过的精选池图；池子全用过就允许复用（池子小的时候不能让签到没图）。 */
+function pickCheckinFromPool(usedFiles) {
+  const pool = loadCheckinPool()
+  if (pool.length === 0) return null
+  const fresh = pool.filter((item) => !usedFiles.has(item.file))
+  const list = fresh.length > 0 ? fresh : pool
+  const picked = list[Math.floor(Math.random() * list.length)]
+  const base = publicPanelBase().replace(/\/+$/, '')
+  return {
+    url: `${base}/checkin/${encodeURIComponent(picked.file)}`,
+    width: picked.width || 640,
+    height: picked.height || 900,
+    character: picked.character,
+    work: picked.work,
+    poolFile: picked.file,
+  }
+}
+
+/** 取一张签到配图（精选池优先，池子空了退回公开图源，再失败就只发文字）。 */
+async function fetchCheckinImage(usedFiles = new Set()) {
+  const fromPool = pickCheckinFromPool(usedFiles)
+  if (fromPool !== null) return fromPool
   const sources = [
     { url: 'https://api.waifu.pics/single/waifu', pick: (d) => d?.url },
     { url: 'https://api.waifu.im/search?included_tags=waifu', pick: (d) => d?.images?.[0]?.url },
@@ -1165,6 +1352,17 @@ async function fetchCheckinImage() {
     }
   }
   return null
+}
+
+/** 已经用过的精选池图片文件名（全局去重，别人的签到用过的也不再发）。 */
+function usedCheckinPoolFiles() {
+  const used = new Set()
+  for (const item of Object.values(state.checkins ?? {})) {
+    if (item && typeof item === 'object' && typeof item.poolFile === 'string' && item.poolFile.length > 0) {
+      used.add(item.poolFile)
+    }
+  }
+  return used
 }
 
 /**
@@ -1205,9 +1403,10 @@ async function tryCheckIn({ accountId, bot, groupOpenid, data, text }) {
   record.memberOpenid = memberOpenid
   record.accountId = accountId
 
-  // 换一张没用过的图；拿不到就只发文字
-  const picture = await fetchCheckinImage()
+  // 换一张没用过的图（精选池优先）；拿不到就只发文字
+  const picture = await fetchCheckinImage(usedCheckinPoolFiles())
   record.imageUrl = picture?.url ?? ''
+  record.poolFile = String(picture?.poolFile ?? '')
 
   const bodyLines = [
     `✅ 签到成功，今日 +${gain} 积分`,
@@ -1231,20 +1430,20 @@ async function tryCheckIn({ accountId, bot, groupOpenid, data, text }) {
 
 /** 发图文一条消息；图片出问题时退回纯文字。 */
 async function sendRichSafe(bot, groupOpenid, text, picture) {
+  const options = picture && picture.url
+    ? { url: picture.url, width: picture.width || 640, height: picture.height || 900, alt: picture.alt || '图片' }
+    : {}
   try {
-    if (picture && picture.url) {
-      const result = await bot.sendGroupRich(groupOpenid, text, picture)
-      rememberSentMessage(bot.id, groupOpenid, result)
+    if (options.url) {
+      await sendRichToGroup({ accountId: bot.id, bot, groupOpenid, text, options })
       return true
     }
-    const result = await bot.sendGroupText(groupOpenid, text)
-    rememberSentMessage(bot.id, groupOpenid, result)
+    await sendTextToGroup({ accountId: bot.id, bot, groupOpenid, text })
     return true
   } catch (error) {
     logger.warn(`图文发送失败，退回纯文字：${error instanceof Error ? error.message : String(error)}`)
     try {
-      const result = await bot.sendGroupText(groupOpenid, text)
-      rememberSentMessage(bot.id, groupOpenid, result)
+      await sendTextToGroup({ accountId: bot.id, bot, groupOpenid, text })
       return true
     } catch (err) {
       logger.warn(`纯文字也发失败：${err instanceof Error ? err.message : String(err)}`)
@@ -1349,10 +1548,10 @@ async function applyModeration({ accountId, bot, groupOpenid, data, messageId, t
   let penalty = ''
   try {
     if (kickAfter > 0 && next >= kickAfter) {
-      await bot.kickMember(groupOpenid, memberOpenid)
+      await kickMemberWithFallback({ accountId, bot, groupOpenid, memberOpenid })
       penalty = '已移出群聊'
     } else if (muteAfter > 0 && next >= muteAfter) {
-      await bot.muteMember(groupOpenid, memberOpenid, muteMinutes)
+      await muteMemberWithFallback({ accountId, bot, groupOpenid, memberOpenid, minutes: muteMinutes })
       penalty = `已禁言 ${muteMinutes} 分钟`
     }
   } catch (error) {
@@ -1486,14 +1685,18 @@ async function recallViaOneBot({ accountId, groupOpenid, groupId, messageId, tex
 function resolveNapcatGroupId(groupOpenid) {
   const openid = String(groupOpenid ?? '').trim()
   if (openid.length === 0) return ''
+  // 群对象上已有 OneBot 群号优先（手动填写 / 官方接口映射）
+  const group = state.groups.find((item) => item.groupOpenid === openid)
+  if (String(group?.groupId ?? '').length > 0) return String(group.groupId)
   const mapped = state.groupIdMap !== null && typeof state.groupIdMap === 'object' ? state.groupIdMap[openid] : ''
   if (String(mapped ?? '').length > 0) return String(mapped)
+  // onebot:<群号> 形式本身可当作 QQ 群号
+  if (openid.startsWith('onebot:')) return openid.slice('onebot:'.length)
   // 缓存里唯一出现过 groupId 的群，恰好也是同一个群时用它（单群场景最常见）
   const known = Object.keys(state.groupIdMap ?? {})
   if (known.length === 0) {
     const cached = [...onebot.cache.keys()]
     if (cached.length > 0 && state.groups.filter((g) => g.groupOpenid === openid).length > 0) {
-      // 只有一个 OneBot 群在收消息：直接认为就是它
       if (cached.length === 1) return cached[0]
     }
   }
@@ -1509,21 +1712,239 @@ function rememberSentText(accountId, groupOpenid, text) {
   if (pendingPairing.length > 200) pendingPairing.splice(0, pendingPairing.length - 200)
 }
 
+/** 保存官方消息来源，供 OneBot 消息处理保留管理员命令等能力。 */
+const officialMessageCandidates = new Map()
+function rememberOfficialMessage(accountId, data) {
+  const groupOpenid = String(data?.group_openid ?? '')
+  const messageId = String(data?.id ?? '')
+  if (!groupOpenid || !messageId) return
+  const key = `${accountId}:${messageId}`
+  officialMessageCandidates.set(key, { accountId, data, at: Date.now() })
+  if (officialMessageCandidates.size > 500) officialMessageCandidates.delete(officialMessageCandidates.keys().next().value)
+}
+
 onebot.onMessage = (record) => {
-  // OneBot 收到群消息：尝试和最近 30 秒内官方收到的同文本消息配对
+  // 先做 openid ↔ QQ 群号配对
   const raw = String(record.rawMessage ?? '').trim()
-  if (raw.length === 0) return
   const now = Date.now()
-  const index = pendingPairing.findIndex((item) => now - item.at < 30_000 && item.text.includes(raw.slice(0, 20)))
-  if (index < 0) return
-  const match = pendingPairing.splice(index, 1)[0]
-  const openid = match.groupOpenid
-  if (state.groupIdMap == null) state.groupIdMap = {}
-  if (String(state.groupIdMap[openid] ?? '') !== String(record.groupId)) {
-    state.groupIdMap[openid] = String(record.groupId)
-    logger.info(`群号配对：${openid} → QQ 群 ${record.groupId}`)
-    persist()
-    broadcast()
+  if (raw.length > 0) {
+    const index = pendingPairing.findIndex((item) => now - item.at < 30_000 && item.text.includes(raw.slice(0, 20)))
+    if (index >= 0) {
+      const match = pendingPairing.splice(index, 1)[0]
+      if (state.groupIdMap == null) state.groupIdMap = {}
+      state.groupIdMap[match.groupOpenid] = String(record.groupId)
+      const group = findGroup(state, match.accountId, match.groupOpenid)
+      if (group !== null) {
+        group.groupId = String(record.groupId)
+        group.source = 'both'
+      }
+      logger.info(`群号配对：${match.groupOpenid} → QQ 群 ${record.groupId}`)
+      persist()
+      broadcast()
+    }
+  }
+  // OneBot-only 群：QQ号就是成员 id，进入同一套功能流程
+  const group = state.groups.find((item) => String(item.groupId ?? '') === String(record.groupId))
+  if (group !== undefined && String(group.groupOpenid).startsWith('onebot:')) {
+    void handleOneBotMessage({ accountId: group.accountId, group, record }).catch((error) => {
+      logger.warn(`处理 OneBot 群消息失败：${error instanceof Error ? error.message : String(error)}`)
+    })
+  }
+}
+
+onebot.onNotice = (payload) => {
+  const group = state.groups.find((item) => String(item.groupId ?? '') === String(payload.group_id ?? ''))
+  if (group === undefined) return
+  if (payload.notice_type === 'group_increase') {
+    void handleOneBotMemberAdd({ accountId: group.accountId, group, payload }).catch((error) => {
+      logger.warn(`处理 OneBot 入群事件失败：${error instanceof Error ? error.message : String(error)}`)
+    })
+  }
+}
+
+onebot.onRequest = (payload) => {
+  const group = state.groups.find((item) => String(item.groupId ?? '') === String(payload.group_id ?? ''))
+  if (group === undefined) return
+  if (payload.request_type === 'group') {
+    void handleOneBotJoinRequest({ accountId: group.accountId, group, payload }).catch((error) => {
+      logger.warn(`处理 OneBot 入群申请失败：${error instanceof Error ? error.message : String(error)}`)
+    })
+  }
+}
+
+/** 官方接口不可用时，用 OneBot 群号/成员 QQ 号执行群管动作。 */
+async function oneBotAction(accountId, groupOpenid, action, params = {}) {
+  const groupId = resolveNapcatGroupId(groupOpenid)
+  if (groupId.length === 0 || onebot.status.channelConnected !== true) return null
+  const payload = { group_id: Number(groupId), ...params }
+  return onebot.call(action, payload, 20_000)
+}
+
+async function approveJoinWithFallback({ accountId, bot, groupOpenid, request, memberOpenid, joinRequestId, approve = true }) {
+  const target = request ?? { groupOpenid, memberOpenid, joinRequestId }
+  const gid = String(target.groupOpenid ?? groupOpenid ?? '')
+  const uid = String(target.memberOpenid ?? memberOpenid ?? '')
+  const rid = String(target.joinRequestId ?? joinRequestId ?? '')
+  try {
+    return await bot.approveJoinRequest(gid, uid, rid, approve)
+  } catch (officialError) {
+    const groupId = resolveNapcatGroupId(gid)
+    if (groupId.length > 0 && onebot.status.channelConnected === true && /^\d+$/.test(uid)) {
+      try {
+        return await onebot.call('set_group_add_request', {
+          group_id: Number(groupId), user_id: Number(uid),
+          sub_type: 'add', approve, comment: approve ? '' : '未满足入群条件',
+        }, 20_000)
+      } catch {
+        // 两条路都失败，保留官方原因
+      }
+    }
+    throw officialError
+  }
+}
+
+async function muteMemberWithFallback({ accountId, bot, groupOpenid, memberOpenid, minutes = 10 }) {
+  const mins = Math.max(1, Math.min(43200, Math.round(Number(minutes) || 10)))
+  try {
+    return await bot.muteMember(groupOpenid, memberOpenid, mins)
+  } catch (officialError) {
+    const userId = String(memberOpenid ?? '')
+    const groupId = resolveNapcatGroupId(groupOpenid)
+    if (groupId.length > 0 && onebot.status.channelConnected === true && /^\d+$/.test(userId)) {
+      try {
+        return await onebot.call('set_group_ban', {
+          group_id: Number(groupId), user_id: Number(userId), duration: mins * 60,
+        }, 20_000)
+      } catch {
+        // 保留官方错误
+      }
+    }
+    throw officialError
+  }
+}
+
+async function kickMemberWithFallback({ accountId, bot, groupOpenid, memberOpenid }) {
+  try {
+    return await bot.kickMember(groupOpenid, memberOpenid)
+  } catch (officialError) {
+    const userId = String(memberOpenid ?? '')
+    const groupId = resolveNapcatGroupId(groupOpenid)
+    if (groupId.length > 0 && onebot.status.channelConnected === true && /^\d+$/.test(userId)) {
+      try {
+        return await onebot.call('set_group_kick', {
+          group_id: Number(groupId), user_id: Number(userId), reject_add_request: false,
+        }, 20_000)
+      } catch { /* 保留官方错误 */ }
+    }
+    throw officialError
+  }
+}
+
+const onebotJoinRequests = new Map()
+
+function oneBotRequestKey(accountId, groupOpenid, userId) {
+  return `${accountId}:${groupOpenid}:${userId}`
+}
+
+/** OneBot-only 群的机器人适配器：把 OneBot API 包装成官方 BotAccount 的样子。 */
+function botForGroup(accountId, groupOpenid) {
+  const official = bots.get(accountId) ?? null
+  if (!String(groupOpenid ?? '').startsWith('onebot:')) return official
+  const groupId = resolveNapcatGroupId(groupOpenid)
+  const call = (action, params = {}, timeoutMs = 20_000) => {
+    if (groupId.length === 0 || onebot.status.channelConnected !== true) {
+      throw new Error('OneBot 消息通道未连接，或这个群没有 OneBot 群号')
+    }
+    return onebot.call(action, { group_id: Number(groupId), ...params }, timeoutMs)
+  }
+  const send = async (message) => {
+    const result = await call('send_group_msg', { message })
+    return { ...(result && typeof result === 'object' ? result : {}), id: result?.message_id ?? '' }
+  }
+  return {
+    id: accountId,
+    name: official?.name ?? getConfig().accounts.find((item) => item.id === accountId)?.name ?? 'OneBot',
+    configured: true,
+    status: { state: onebot.status.channelConnected === true ? 'connected' : 'stopped' },
+    isOneBotOnly: true,
+    sendGroupText: (openid, text) => send(String(text ?? '')),
+    sendGroupRich: async (openid, text, options = {}) => {
+      const segments = []
+      if (options.mention) segments.push({ type: 'at', data: { qq: options.mention === 'all' ? 'all' : String(options.mention) } })
+      if (options.url) segments.push({ type: 'image', data: { file: String(options.url) } })
+      if (String(text ?? '').trim().length > 0) segments.push({ type: 'text', data: { text: String(text) } })
+      return send(segments)
+    },
+    sendGroupMedia: async () => { throw new Error('OneBot 群的媒体上传请使用图片直链或 OneBot 文件接口') },
+    fetchGroupInfo: () => call('get_group_info', {}),
+    muteMember: (openid, memberOpenid, minutes = 10) => call('set_group_ban', { user_id: Number(memberOpenid), duration: Math.max(1, Number(minutes) || 10) * 60 }),
+    unmuteMember: (openid, memberOpenid) => call('set_group_ban', { user_id: Number(memberOpenid), duration: 0 }),
+    kickMember: (openid, memberOpenid) => call('set_group_kick', { user_id: Number(memberOpenid), reject_add_request: false }),
+    muteAll: (openid, minutes = 10) => call('set_group_whole_ban', { enable: true }),
+    recallMessage: (openid, messageId) => onebot.deleteMessage(messageId),
+    approveJoinRequest: async (openid, memberOpenid, joinRequestId, approve = true) => {
+      const pending = onebotJoinRequests.get(oneBotRequestKey(accountId, openid, memberOpenid))
+      const flag = String(pending?.flag ?? joinRequestId ?? '')
+      if (flag.length > 0) return onebot.requestApproval({ ...(pending ?? {}), flag }, approve)
+      return call('set_group_add_request', { user_id: Number(memberOpenid), sub_type: 'add', approve, comment: approve ? '' : '未满足入群条件' })
+    },
+    sendC2CText: () => { throw new Error('OneBot 群适配器不支持私聊') },
+  }
+}
+
+async function sendTextToGroup({ accountId, bot, groupOpenid, text }) {
+  const adapter = botForGroup(accountId, groupOpenid) ?? bot
+  if (adapter === null) throw new Error('账号实例不存在')
+  if (adapter.isOneBotOnly === true) {
+    const result = await adapter.sendGroupText(groupOpenid, text)
+    rememberSentMessage(accountId, groupOpenid, result)
+    return { ok: true, via: 'onebot', result }
+  }
+  try {
+    const result = await adapter.sendGroupText(groupOpenid, text)
+    rememberSentMessage(accountId, groupOpenid, result)
+    return { ok: true, via: 'official', result }
+  } catch (officialError) {
+    const groupId = resolveNapcatGroupId(groupOpenid)
+    if (groupId.length > 0 && onebot.status.channelConnected === true) {
+      try {
+        const result = await onebot.call('send_group_msg', { group_id: Number(groupId), message: String(text) }, 20_000)
+        return { ok: true, via: 'onebot', result: { ...result, id: result?.message_id ?? '' } }
+      } catch {
+        // 两条路都失败，保留官方原因
+      }
+    }
+    throw officialError
+  }
+}
+
+async function sendRichToGroup({ accountId, bot, groupOpenid, text, options = {} }) {
+  const adapter = botForGroup(accountId, groupOpenid) ?? bot
+  if (adapter === null) throw new Error('账号实例不存在')
+  if (adapter.isOneBotOnly === true) {
+    const result = await adapter.sendGroupRich(groupOpenid, text, options)
+    rememberSentMessage(accountId, groupOpenid, result)
+    return { ok: true, via: 'onebot', result }
+  }
+  try {
+    const result = await adapter.sendGroupRich(groupOpenid, text, options)
+    rememberSentMessage(accountId, groupOpenid, result)
+    return { ok: true, via: 'official', result }
+  } catch (officialError) {
+    const groupId = resolveNapcatGroupId(groupOpenid)
+    if (groupId.length > 0 && onebot.status.channelConnected === true) {
+      try {
+        const segments = []
+        if (options.url) segments.push({ type: 'image', data: { file: String(options.url) } })
+        if (String(text ?? '').trim().length > 0) segments.push({ type: 'text', data: { text: String(text) } })
+        if (segments.length === 0) segments.push({ type: 'text', data: { text: String(text ?? '') } })
+        const result = await onebot.call('send_group_msg', { group_id: Number(groupId), message: segments }, 20_000)
+        return { ok: true, via: 'onebot', result: { ...result, id: result?.message_id ?? '' } }
+      } catch {
+        // 两条路都失败，保留官方原因
+      }
+    }
+    throw officialError
   }
 }
 
@@ -1536,6 +1957,7 @@ async function handleGroupMessage({ accountId, data }) {
   const role = String(author?.member_role ?? '')
   const messageId = String(data?.id ?? '')
   const text = parseGroupMessageText(data)
+  rememberOfficialMessage(accountId, data)
 
   // 活跃度：记下最后发言时间，沉默清理要用
   const memberKey = `${accountId}:${groupOpenid}:${String(author?.member_openid ?? '')}`
@@ -1665,7 +2087,7 @@ async function handleGroupMessage({ accountId, data }) {
     else {
       const item = list[0]
       try {
-        await bot.approveJoinRequest(groupOpenid, item.memberOpenid, item.joinRequestId, ok)
+        await approveJoinWithFallback({ accountId, bot, groupOpenid, memberOpenid: item.memberOpenid, joinRequestId: item.joinRequestId, approve: ok })
         state.pendingJoins = state.pendingJoins.filter((entry) => entry.id !== item.id)
         state.history.push({ at: new Date().toISOString(), accountId, accountName: bot.name, groupOpenid, memberOpenid: item.memberOpenid, username: item.username, action: ok ? 'approved' : 'declined', reason: `管理员群内${ok ? '同意' : '拒绝'}` })
         if (state.history.length > 300) state.history = state.history.slice(-300)
@@ -1687,8 +2109,8 @@ async function handleGroupMessage({ accountId, data }) {
       ? Math.max(1, Math.min(43200, unit === '小时' ? raw * 60 : unit === '天' ? raw * 1440 : raw))
       : 0
     try {
-      if (mute) await bot.muteMember(groupOpenid, target, minutes)
-      else await bot.unmuteMember(groupOpenid, target)
+      if (mute) await muteMemberWithFallback({ accountId, bot, groupOpenid, memberOpenid: target, minutes })
+      else await (botForGroup(accountId, groupOpenid) ?? bot).unmuteMember(groupOpenid, target)
       reply = mute ? `已禁言 ${minutes} 分钟。` : '已解除禁言。'
       action = mute ? 'mute' : 'unmute'
       done = true
@@ -1697,7 +2119,7 @@ async function handleGroupMessage({ accountId, data }) {
     }
   } else if (/^(踢人|踢出|踢|飞|移出)\s*(?:@\S+)?$/u.test(text) && target.length > 0) {
     try {
-      await bot.kickMember(groupOpenid, target)
+      await kickMemberWithFallback({ accountId, bot, groupOpenid, memberOpenid: target })
       reply = '已移出。'
       action = 'kick'
       done = true
@@ -1950,6 +2372,7 @@ function snapshot() {
   return {
     ok: true,
     version: VERSION,
+    featureKeys: GROUP_FEATURE_KEYS,
     config: publicConfig(),
     accounts: config.accounts.map((profile) => {
       const bot = bots.get(profile.id)
@@ -1962,6 +2385,14 @@ function snapshot() {
           accountId: group.accountId,
           groupOpenid: group.groupOpenid,
           name: group.name,
+          groupId: String(group.groupId ?? ''),
+          source: group.source || (group.groupId ? 'both' : 'official'),
+          memberCount: Number(group.memberCount) || 0,
+          maxMemberCount: Number(group.maxMemberCount) || 0,
+          ownerId: String(group.ownerId ?? ''),
+          joinedAt: Number(group.joinedAt) || 0,
+          syncedAt: group.syncedAt || '',
+          syncError: group.syncError || '',
           starEnabled: group.starEnabled === true,
           repoUrl: group.repoUrl,
           repoSlug: parseRepo(group.repoUrl)?.slug ?? '',
@@ -1978,6 +2409,9 @@ function snapshot() {
           welcome: state.groupWelcomes[groupKey(group.accountId, group.groupOpenid)] ?? { enabled: false, text: '' },
           joinAnswer: state.joinAnswers[groupKey(group.accountId, group.groupOpenid)] ?? { enabled: false, question: '', answer: '' },
           joinLevel: state.joinLevelRules[groupKey(group.accountId, group.groupOpenid)] ?? { enabled: false, minLevel: 30 },
+          joinVerify: state.joinVerifyRules[groupKey(group.accountId, group.groupOpenid)] ?? {
+            enabled: false, failAction: getConfig().joinVerifyFailAction || 'kick', muteMinutes: getConfig().joinVerifyMuteMinutes || 60,
+          },
           stats: {
             checks: state.history.filter((item) => item.groupOpenid === group.groupOpenid && item.accountId === group.accountId).length,
             approved: state.history.filter((item) => item.groupOpenid === group.groupOpenid && item.accountId === group.accountId && item.action === 'approved').length,
@@ -1988,6 +2422,7 @@ function snapshot() {
     qa: state.qa,
     joinAnswers: state.joinAnswers,
     joinLevelRules: state.joinLevelRules,
+    joinVerifyRules: state.joinVerifyRules ?? {},
     groupWelcomes: state.groupWelcomes,
     groupFeatures: state.groupFeatures,
     moderation: state.moderation,
@@ -2039,7 +2474,17 @@ function snapshot() {
     stats: state.stats,
     github: auditor.github.status(),
     update: updater.status(),
-    onebot: { ...onebot.snapshot(), config: { ...getConfig().onebot }, groupIdMap: { ...(state.groupIdMap ?? {}) } },
+    onebot: {
+      ...onebot.snapshot(),
+      config: { ...getConfig().onebot },
+      boundAccount: (() => {
+        const id = configuredAccountId()
+        const account = getConfig().accounts.find((item) => item.id === id)
+        return account ? { id: account.id, name: account.name } : null
+      })(),
+      groupIdMap: { ...(state.groupIdMap ?? {}) },
+      sync: { ...onebotSyncStats },
+    },
   }
 }
 
@@ -2087,6 +2532,30 @@ const server = createServer(async (req, res) => {
       } catch (error) {
         res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' })
         res.end(String(error))
+      }
+      return
+    }
+    // 签到精选池图片：QQ 平台会来拉这张图，所以不带 token。
+    // 只认 index.json 里登记过的文件名，挡掉目录穿越。
+    if (url.pathname.startsWith('/checkin/')) {
+      const file = decodeURIComponent(url.pathname.slice('/checkin/'.length))
+      const allowed = loadCheckinPool().some((item) => item.file === file)
+      if (!allowed) {
+        res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
+        res.end('not found')
+        return
+      }
+      try {
+        const buffer = readFileSync(join(CHECKIN_POOL_DIR, file))
+        const lower = file.toLowerCase()
+        const type = lower.endsWith('.png') ? 'image/png'
+          : lower.endsWith('.webp') ? 'image/webp'
+            : lower.endsWith('.gif') ? 'image/gif' : 'image/jpeg'
+        res.writeHead(200, { 'content-type': type, 'content-length': buffer.length, 'cache-control': 'public, max-age=86400' })
+        res.end(buffer)
+      } catch {
+        res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
+        res.end('not found')
       }
       return
     }
@@ -2194,11 +2663,13 @@ const server = createServer(async (req, res) => {
           joinAnswer: state.joinAnswers[gkey] ?? { enabled: false, question: '', answer: '' },
           joinLevel: state.joinLevelRules[gkey] ?? { enabled: false, minLevel: 30 },
           welcome: state.groupWelcomes[gkey] ?? { enabled: false, text: '' },
+          joinVerify: state.joinVerifyRules[gkey] ?? { enabled: false, failAction: getConfig().joinVerifyFailAction, muteMinutes: getConfig().joinVerifyMuteMinutes },
         }
       }
       json(res, 200, {
         ok: true, rules,
         joinAnswers: state.joinAnswers, joinLevelRules: state.joinLevelRules, groupWelcomes: state.groupWelcomes,
+        joinVerifyRules: state.joinVerifyRules,
         state: snapshot(),
       })
       return
@@ -2316,10 +2787,12 @@ const server = createServer(async (req, res) => {
               joinAnswer: state.joinAnswers[groupKey(group.accountId, group.groupOpenid)] ?? { enabled: false, question: '', answer: '' },
               joinLevel: state.joinLevelRules[groupKey(group.accountId, group.groupOpenid)] ?? { enabled: false, minLevel: 30 },
               welcome: state.groupWelcomes[groupKey(group.accountId, group.groupOpenid)] ?? { enabled: false, text: '' },
+              joinVerify: state.joinVerifyRules[groupKey(group.accountId, group.groupOpenid)] ?? { enabled: false, failAction: getConfig().joinVerifyFailAction, muteMinutes: getConfig().joinVerifyMuteMinutes },
             },
           ])),
           joinAnswers: state.joinAnswers,
           joinLevelRules: state.joinLevelRules,
+          joinVerifyRules: state.joinVerifyRules,
           groupWelcomes: state.groupWelcomes,
           state: snapshot(),
         })
@@ -2361,6 +2834,17 @@ const server = createServer(async (req, res) => {
           state.groupWelcomes[key] = rule
           enableFeature(accountId, groupOpenid, 'welcome')
         }
+        if (body.joinVerify !== undefined && body.joinVerify !== null && typeof body.joinVerify === 'object') {
+          const failAction = body.joinVerify.failAction === 'mute' ? 'mute' : 'kick'
+          rule = {
+            enabled: body.joinVerify.enabled === true,
+            failAction,
+            muteMinutes: Math.max(1, Math.min(43200, Number(body.joinVerify.muteMinutes) || 60)),
+            updatedAt: new Date().toISOString(),
+          }
+          state.joinVerifyRules[key] = rule
+          enableFeature(accountId, groupOpenid, 'joinVerify')
+        }
         // 顶层简写：answer / question / minLevel / text
         if (incoming === body && (body.answer !== undefined || body.minLevel !== undefined || body.text !== undefined)) {
           if (body.answer !== undefined) {
@@ -2392,6 +2876,7 @@ const server = createServer(async (req, res) => {
           joinAnswer: state.joinAnswers[groupKey(group.accountId, group.groupOpenid)] ?? { enabled: false, question: '', answer: '' },
           joinLevel: state.joinLevelRules[groupKey(group.accountId, group.groupOpenid)] ?? { enabled: false, minLevel: 30 },
           welcome: state.groupWelcomes[groupKey(group.accountId, group.groupOpenid)] ?? { enabled: false, text: '' },
+          joinVerify: state.joinVerifyRules[groupKey(group.accountId, group.groupOpenid)] ?? { enabled: false, failAction: getConfig().joinVerifyFailAction, muteMinutes: getConfig().joinVerifyMuteMinutes },
         },
       ])), state: snapshot() })
       return
