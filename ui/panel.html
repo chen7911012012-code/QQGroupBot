@@ -57,7 +57,7 @@ button.danger{background:var(--err);color:#fff}
   <div class="tabs" id="tabs">
     <button data-tab="bots" class="on">机器人账号</button>
     <button data-tab="groups">群与项目</button>
-    <button data-tab="join">入群设置</button>
+    <button data-tab="join">群功能 / 入群验证</button>
     <button data-tab="qa">问答库</button>
     <button data-tab="moderation">违禁词</button>
     <button data-tab="ann">定时公告</button>
@@ -80,6 +80,7 @@ button.danger{background:var(--err);color:#fff}
       <div class="muted">每个群一个 GitHub 项目，填哪个就查哪个。「启用审核」打开后，入群申请会先核对申请人填的 GitHub 用户名，再查他有没有给这个项目点 star；都通过就自动同意入群。</div>
       <div class="row" style="margin-top:10px">
         <button class="ghost sm" id="addGroupBtn">手动登记一个群</button>
+        <button class="ghost sm" id="syncGroupsBtn" title="从 OneBot 同步 QQ 群号、成员数和群资料">同步 OneBot 群列表</button>
         <button class="ghost sm" id="reloadBtn">刷新</button>
       </div>
       <div id="addGroupBox" class="hide" style="margin-top:10px">
@@ -92,7 +93,7 @@ button.danger{background:var(--err);color:#fff}
       </div>
       <div class="split"></div>
       <table>
-        <thead><tr><th style="width:130px">账号</th><th>群</th><th style="width:190px">GitHub 项目</th><th style="width:110px">审核</th><th style="width:150px">操作</th></tr></thead>
+        <thead><tr><th style="width:120px">账号</th><th>群</th><th style="width:170px">GitHub 项目</th><th style="width:150px">OneBot 群号</th><th style="width:90px">审核</th><th style="width:300px">操作</th></tr></thead>
         <tbody id="groupRows"></tbody>
       </table>
       <div class="muted" id="groupEmpty" style="margin-top:10px">还没有登记任何群。把机器人拉进群后会自动登记，也可以点上面的「手动登记一个群」。</div>
@@ -108,8 +109,8 @@ button.danger{background:var(--err);color:#fff}
       <div class="muted" id="pendingJoinsEmpty">没有待处理的申请。</div>
     </div>
     <div class="card">
-      <h2>入群设置（按群独立）</h2>
-      <div class="muted">每个群可单独设置：入群问答自动通过、QQ 等级自动同意、入群欢迎语，以及本群启用的功能。规则保存后会自动打开对应功能。</div>
+      <h2>群功能 / 入群验证（按群独立）</h2>
+      <div class="muted">每个群可单独设置全部群功能、入群问答自动通过、QQ 等级自动同意、入群欢迎语，以及新人入群人机验证。规则保存后会自动打开对应功能。</div>
       <div class="row" style="margin-top:10px"><button class="ghost sm" id="reloadJoin">刷新规则</button></div>
       <div id="joinCards" class="grid" style="margin-top:12px"></div>
       <div class="muted" id="joinEmpty" style="margin-top:10px">还没有登记任何群。先把机器人拉进群或在「群与项目」里登记。</div>
@@ -458,7 +459,17 @@ button.danger{background:var(--err);color:#fff}
         <button class="ghost sm" id="obCheckBtn">立即检查</button>
         <button class="ghost sm" id="obRestartBtn">手动重启</button>
       </div>
-      <label class="check" style="margin-top:10px"><input type="checkbox" id="obEnabled"> 启用自动检测与掉线重启</label>
+      <div class="row" style="margin-top:10px">
+        <span class="badge" id="obGroupCount">群列表：—</span>
+        <span class="badge" id="obLastGroupSync">最近同步：—</span>
+        <span class="muted" id="obAccountStatus">绑定账号：—</span>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <label class="muted" style="flex:1 1 220px">绑定账号（留空 = 自动绑定第一个已配置账号）<select id="obAccount"></select></label>
+        <button class="sm" id="obAccountSave">保存账号绑定</button>
+      </div>
+      <div class="split"></div>
+      <label class="check"><input type="checkbox" id="obEnabled"> 启用自动检测与掉线重启</label>
       <div class="row" style="margin-top:8px">
         <select id="obKind" class="grow">
           <option value="llbot">LuckyLillia / LLBot（端口 3002）</option>
@@ -528,7 +539,7 @@ function allGroups() {
   var out = [];
   (state && state.accounts ? state.accounts : []).forEach(function (account) {
     (account.groups || []).forEach(function (group) {
-      out.push({ account: account, group: group, key: group.groupKey || (account.id + ':' + group.groupOpenid) });
+      out.push({ account: account, group: group, key: group.groupKey || group.groupFeatureKey || group.key || (account.id + ':' + group.groupOpenid) });
     });
   });
   return out;
@@ -556,6 +567,21 @@ function splitKey(key) {
     parts = String(key || '').split('|');
   }
   return { accountId: parts[0] || '', groupOpenid: parts.slice(1).join(':') };
+}
+function splitPipeKey(key) {
+  var parts = String(key || '').split('|');
+  return { accountId: parts.shift() || '', groupOpenid: parts.join('|') };
+}
+function groupSourceLabel(source) {
+  if (source === 'both' || source === 'official+onebot' || source === 'onebot+official') return '官方 + OneBot';
+  if (source === 'official') return '官方';
+  if (source === 'onebot') return 'OneBot';
+  return source || '未获取';
+}
+function groupMemberCountText(group) {
+  if (group.memberCount == null || group.memberCount === '') return '未获取';
+  var max = group.maxMemberCount;
+  return String(group.memberCount) + (max == null || max === '' ? '' : ' / ' + String(max));
 }
 function qaEntries() {
   if (!state) return [];
@@ -627,12 +653,17 @@ function renderGroups() {
         + '<td>' + esc(account.name || account.id) + '</td>'
         + '<td><div class="grp-name">' + esc(group.name || '（未命名）') + '</div>'
         + '<div class="mono muted">' + esc(group.groupOpenid) + '</div>'
-        + '<div class="muted">审核 ' + (group.stats ? group.stats.checks : 0) + ' 次 · 通过 ' + (group.stats ? group.stats.approved : 0) + '</div></td>'
+        + '<div class="muted">审核 ' + (group.stats ? group.stats.checks : 0) + ' 次 · 通过 ' + (group.stats ? group.stats.approved : 0) + '</div>'
+        + '<div class="muted">来源：' + esc(groupSourceLabel(group.source)) + ' · 成员：' + esc(groupMemberCountText(group)) + '</div>'
+        + (group.syncError ? '<div class="muted" style="color:var(--err)">同步失败：' + esc(group.syncError) + '</div>' : '') + '</td>'
         + '<td><input data-repo="' + esc(group.accountId) + '|' + esc(group.groupOpenid) + '" value="' + esc(group.repoUrl || '') + '" placeholder="https://github.com/owner/repo">'
         + (group.repoSlug ? '<div class="mono muted" style="margin-top:4px">' + esc(group.repoSlug) + '</div>' : '<div class="muted" style="margin-top:4px">未填项目</div>')
         + '</td>'
+        + '<td><input data-group-id="' + esc(group.accountId) + '|' + esc(group.groupOpenid) + '" value="' + esc(group.groupId || '') + '" placeholder="未获取（留空不手动指定）" title="留空表示不手动指定 OneBot 群号">'
+        + '<div class="muted" style="margin-top:4px">' + (group.groupId ? '<span class="mono">' + esc(group.groupId) + '</span>' : '未获取（留空不手动指定）') + '</div></td>'
         + '<td><label class="check"><input type="checkbox" data-toggle="' + esc(group.accountId) + '|' + esc(group.groupOpenid) + '" ' + (group.starEnabled ? 'checked' : '') + '> ' + (group.starEnabled ? '已开启' : '关闭') + '</label></td>'
         + '<td><button class="sm" data-save-group="' + esc(group.accountId) + '|' + esc(group.groupOpenid) + '">保存</button>'
+        + ' <button class="ghost sm" data-sync-group="' + esc(group.accountId) + '|' + esc(group.groupOpenid) + '">同步本群</button>'
         + ' <button class="ghost sm" data-sync-members="' + esc(group.accountId) + '|' + esc(group.groupOpenid) + '">同步成员</button>'
         + ' <button class="ghost sm" data-group-page="' + esc(group.accountId) + '|' + esc(group.groupOpenid) + '">分群网页</button>'
         + ' <button class="ghost sm" data-remove-group="' + esc(group.accountId) + '|' + esc(group.groupOpenid) + '">移除</button></td>'
@@ -684,10 +715,35 @@ function renderLogs() {
   }).join('');
 }
 var FEATURES = [
-  ['qa', '问答库'], ['welcome', '入群欢迎'], ['joinStar', 'Star 审核'],
-  ['joinAnswer', '问答自动通过'], ['joinLevel', '等级自动同意'], ['moderation', '违禁词'],
-  ['announce', '定时公告'], ['checkin', '签到']
+  ['chat', 'AI聊天'], ['auto', '自主发言'], ['welcome', '入群欢迎'], ['joinNotice', '申请通知'],
+  ['joinRequest', '入群申请处理'], ['joinVerify', '人机验证'], ['fortune', '今日运势'],
+  ['moderation', '违禁词'], ['linkFilter', '撤回链接'], ['abuseFilter', '撤回脏话'],
+  ['contentFilter', '撤回违规内容'], ['recall', '撤回复述'], ['checkin', '签到'], ['qa', '问答库'],
+  ['autoTalk', '主动开口'], ['joinStar', 'Star审核'], ['joinAnswer', '问答自动通过'],
+  ['joinLevel', '等级自动同意'], ['announce', '定时公告'], ['announcement', '定时公告(兼容)']
 ];
+function featureKeys() {
+  var keys = state && state.featureKeys;
+  if (Array.isArray(keys)) {
+    var out = [];
+    keys.forEach(function (key) {
+      var name = String(key || '');
+      if (name && out.indexOf(name) < 0) out.push(name);
+    });
+    if (out.length) return out;
+  }
+  return FEATURES.map(function (pair) { return pair[0]; });
+}
+function joinVerifyRule(item) {
+  var key = item.key;
+  var rule = {};
+  [item.group.joinVerify, item.group.joinVerifyRule, window.__groupRules && window.__groupRules[key] && window.__groupRules[key].joinVerify].forEach(function (candidate) {
+    if (candidate && typeof candidate === 'object') {
+      Object.keys(candidate).forEach(function (name) { rule[name] = candidate[name]; });
+    }
+  });
+  return rule;
+}
 function renderJoin() {
   if (!state) return;
   // 待处理申请
@@ -721,9 +777,16 @@ function renderJoin() {
     var jl = levels[key] || item.group.joinLevel || {};
     var w = welcomes[key] || item.group.welcome || {};
     var f = featureState(item);
-    var checks = FEATURES.map(function (pair) {
-      return '<label class="check" style="flex:1 1 130px"><input type="checkbox" data-feature="' + esc(key) + '|' + pair[0] + '"' + (f[pair[0]] ? ' checked' : '') + '> ' + pair[1] + '</label>';
+    var keys = featureKeys();
+    var checks = keys.map(function (feature) {
+      var label = feature;
+      FEATURES.forEach(function (pair) { if (pair[0] === feature) label = pair[1]; });
+      return '<label class="check" style="flex:1 1 130px"><input type="checkbox" data-feature="' + esc(key) + '|' + esc(feature) + '"' + (f[feature] ? ' checked' : '') + '> ' + esc(label) + '</label>';
     }).join('');
+    var jv = joinVerifyRule(item);
+    var failAction = jv.failAction === 'mute' ? 'mute' : 'kick';
+    var muteMinutes = jv.muteMinutes == null ? 60 : jv.muteMinutes;
+    var publicHint = state.publicBaseUrl ? '' : '<div class="muted" style="margin-top:6px;color:var(--warn)">需要先配置公网地址，否则 QQ 拉不到验证码图片</div>';
     return '<div class="card" style="margin:0">'
       + '<h3>' + esc(groupLabel(item)) + '</h3>'
       + '<div class="muted mono">' + esc(p.accountId) + ' / ' + esc(p.groupOpenid) + '</div>'
@@ -744,7 +807,15 @@ function renderJoin() {
       + '<div class="muted" style="margin-bottom:6px">本群功能开关</div>'
       + '<div class="row">' + checks + '</div>'
       + '<div class="row" style="margin-top:8px"><button class="sm" data-save-features="' + esc(key) + '">保存功能开关</button></div>'
-      + '</div>';
+      + '<div class="split"></div>'
+      + '<div style="font-weight:600;margin-bottom:6px">入群人机验证</div>'
+      + '<label class="check"><input type="checkbox" data-jv-en="' + esc(key) + '"' + (jv.enabled ? ' checked' : '') + '> 启用入群人机验证</label>'
+      + publicHint
+      + '<div class="row" style="margin-top:8px">'
+      + '<label class="muted" style="flex:1 1 170px">验证失败处理<select data-jv-fail="' + esc(key) + '"><option value="kick"' + (failAction === 'kick' ? ' selected' : '') + '>踢出</option><option value="mute"' + (failAction === 'mute' ? ' selected' : '') + '>禁言</option></select></label>'
+      + '<label class="muted" style="flex:1 1 140px">禁言分钟数<input data-jv-minutes="' + esc(key) + '" type="number" min="1" max="43200" value="' + esc(muteMinutes) + '"></label>'
+      + '<button class="sm" data-save-jv="' + esc(key) + '" style="align-self:flex-end">保存人机验证</button>'
+      + '</div></div>';
   }).join('');
   $('joinCards').innerHTML = html;
   $('joinEmpty').style.display = items.length ? 'none' : 'block';
@@ -835,7 +906,25 @@ function renderSystem() {
   $('obChannel').textContent = '消息通道：' + (channel ? '已连接（可撤他人消息）' : '未连接');
   $('obChannel').className = 'badge ' + (channel ? 'ok' : 'warn');
   $('obRestarts').textContent = String(ob.restarts || 0);
-  $('obNote').textContent = ob.note || ob.lastError || '';
+  $('obGroupCount').textContent = '群列表：' + (ob.groupCount == null ? '未获取' : String(ob.groupCount));
+  var lastGroupSyncAt = ob.lastGroupSyncAt;
+  $('obLastGroupSync').textContent = '最近同步：' + (lastGroupSyncAt ? new Date(lastGroupSyncAt).toLocaleString('zh-CN', { hour12: false }) : '尚未同步');
+  var accounts = state.accounts || [];
+  var accountSelect = $('obAccount');
+  var boundAccountId = (ob.config && ob.config.accountId) || ob.accountId || '';
+  var boundAccount = null;
+  var options = ['<option value="">自动绑定第一个已配置账号</option>'];
+  accounts.forEach(function (account) {
+    if (account.id === boundAccountId) boundAccount = account;
+    options.push('<option value="' + esc(account.id) + '">' + esc(account.name || account.id) + (account.configured ? '' : '（未配置）') + '</option>');
+  });
+  var keepAccount = document.activeElement === accountSelect ? accountSelect.value : boundAccountId;
+  accountSelect.innerHTML = options.join('');
+  accountSelect.value = keepAccount;
+  if (accountSelect.value !== keepAccount && !keepAccount) accountSelect.value = '';
+  $('obAccountStatus').textContent = boundAccount ? ('绑定账号：' + (boundAccount.name || boundAccount.id)) : '绑定账号：自动选择第一个已配置账号';
+  $('obNote').textContent = ob.note || ob.lastError || (boundAccount ? ('已绑定：' + (boundAccount.name || boundAccount.id)) : '未手动绑定账号，使用第一个已配置账号');
+  $('obAccountSave').title = boundAccount ? ('当前绑定：' + (boundAccount.name || boundAccount.id)) : '当前：自动绑定第一个已配置账号';
   if (document.activeElement !== $('obEnabled')) $('obEnabled').checked = enabled;
   if (document.activeElement !== $('obKind')) $('obKind').value = (ob.config && ob.config.kind) || 'llbot';
   if (document.activeElement !== $('obPort')) $('obPort').value = String((ob.config && ob.config.wsPort) || 3002);
@@ -953,16 +1042,18 @@ document.addEventListener('click', function (event) {
     return;
   }
   if (button.dataset.saveGroup) {
-    var key = button.dataset.saveGroup.split('|');
+    var parts = splitPipeKey(button.dataset.saveGroup);
     var repoInput = document.querySelector('[data-repo="' + button.dataset.saveGroup + '"]');
     var toggleInput = document.querySelector('[data-toggle="' + button.dataset.saveGroup + '"]');
+    var groupIdInput = document.querySelector('[data-group-id="' + button.dataset.saveGroup + '"]');
     act(function () {
       return api('/api/group', {
         action: 'save',
-        accountId: key[0],
-        groupOpenid: key[1],
+        accountId: parts.accountId,
+        groupOpenid: parts.groupOpenid,
         repoUrl: repoInput ? repoInput.value : '',
         starEnabled: toggleInput ? toggleInput.checked : false,
+        groupId: groupIdInput ? groupIdInput.value.replace(/^\s+|\s+$/g, '') : '',
       });
     }, '已保存');
     return;
@@ -990,6 +1081,20 @@ document.addEventListener('click', function (event) {
       });
     }, '分群网页权限已保存：' + url);
     try { window.open(url, '_blank'); } catch (e) { }
+    return;
+  }
+  if (button.dataset.syncGroup) {
+    var syncParts = splitPipeKey(button.dataset.syncGroup);
+    button.disabled = true;
+    button.textContent = '同步中…';
+    api('/api/group', { action: 'sync', accountId: syncParts.accountId, groupOpenid: syncParts.groupOpenid })
+      .then(function (data) {
+        if (data && data.state) { state = data.state; render(); }
+        if (data && data.ok === false) toast(data.error || '同步失败', false);
+        else toast('本群已同步', true);
+      })
+      .catch(function (error) { toast(error.message || '同步失败', false); })
+      .then(function () { button.disabled = false; button.textContent = '同步本群'; });
     return;
   }
   if (button.dataset.syncMembers) {
@@ -1029,6 +1134,22 @@ $('agSave').onclick = function () {
 };
 $('reloadBtn').onclick = function () {
   api('/api/state').then(function (data) { state = data; render(); toast('已刷新', true); }).catch(function (e) { toast(e.message, false); });
+};
+$('syncGroupsBtn').onclick = function () {
+  var button = $('syncGroupsBtn');
+  if (button.disabled) return;
+  button.disabled = true;
+  button.textContent = '同步中…';
+  api('/api/groups-sync', {}).then(function (data) {
+    if (data && data.state) { state = data.state; render(); }
+    if (data && data.ok === false) toast(data.error || '群列表同步失败', false);
+    else toast('群列表已同步：共 ' + (data && data.total || 0) + ' 个，新登记 ' + (data && data.created || 0) + ' 个', true);
+  }).catch(function (error) {
+    toast(error.message || '群列表同步失败', false);
+  }).then(function () {
+    button.disabled = false;
+    button.textContent = '同步 OneBot 群列表';
+  });
 };
 $('saveTexts').onclick = function () {
   act(function () {
@@ -1119,12 +1240,33 @@ document.addEventListener('click', function (event) {
     }, '欢迎语已保存');
     return;
   }
+  if (button.dataset.saveJv) {
+    var jvKey = button.dataset.saveJv;
+    var jvParts = splitKey(jvKey);
+    var jvEnabled = checked('[data-jv-en="' + jvKey + '"]');
+    if (jvEnabled && !(state && state.publicBaseUrl)) {
+      toast('需要先配置公网地址，否则 QQ 拉不到验证码图片', false);
+      return;
+    }
+    var jvFailAction = val('[data-jv-fail="' + jvKey + '"]') === 'mute' ? 'mute' : 'kick';
+    var jvMinutes = Number(val('[data-jv-minutes="' + jvKey + '"]'));
+    if (jvMinutes < 1) jvMinutes = 1;
+    if (jvMinutes > 43200) jvMinutes = 43200;
+    if (!isFinite(jvMinutes)) jvMinutes = 60;
+    act(function () {
+      return api('/api/group-rule', {
+        action: 'save', accountId: jvParts.accountId, groupOpenid: jvParts.groupOpenid,
+        joinVerify: { enabled: jvEnabled, failAction: jvFailAction, muteMinutes: jvMinutes }
+      });
+    }, '人机验证设置已保存');
+    return;
+  }
   if (button.dataset.saveFeatures) {
     var key4 = button.dataset.saveFeatures;
     var p4 = splitKey(key4);
     var features = {};
-    FEATURES.forEach(function (pair) {
-      features[pair[0]] = checked('[data-feature="' + key4 + '|' + pair[0] + '"]');
+    featureKeys().forEach(function (feature) {
+      features[feature] = checked('[data-feature="' + key4 + '|' + feature + '"]');
     });
     var body = {
       action: 'save', accountId: p4.accountId, groupOpenid: p4.groupOpenid,
@@ -1589,6 +1731,12 @@ function refreshOnebot(action) {
 }
 $('obCheckBtn').onclick = function () { refreshOnebot({ action: 'check' }); };
 $('obRestartBtn').onclick = function () { refreshOnebot({ action: 'restart' }); };
+$('obAccountSave').onclick = function () {
+  api('/api/onebot', { action: 'save', accountId: $('obAccount').value }).then(function (data) {
+    if (data && data.state) { state = data.state; render(); }
+    toast('OneBot 账号绑定已保存', true);
+  }).catch(function (error) { toast(error.message || '账号绑定保存失败', false); });
+};
 $('obSaveBtn').onclick = function () {
   refreshOnebot({
     action: 'save',
