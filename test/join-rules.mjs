@@ -1,11 +1,14 @@
 /**
- * 入群规则与问答触发测试（验证 B1/B3/B4 修好了）：
+ * 入群规则测试（按用户要求的组合规则）：
+ *
  *   1. 普通群友提问，问答库也回答（不需要管理员）
  *   2. 触发方式 keyword 时，闲聊里带关键词不误触发
  *   3. 触发方式 at 时，不 @ 不回答
- *   4. 入群问答答对 → 直接同意（不再要求 star）
- *   5. 入群问答答错 → 拒绝并提示
- *   6. QQ 等级低于门槛 → 拒绝
+ *   4. 只开问答：答对 → 直接同意
+ *   5. 只开问答：答错 → 不管（不拒绝、不回复）
+ *   6. 问答 + 等级都开：答对但等级没到 → 不管
+ *   7. 问答 + 等级都开：答对且等级到位 → 自动同意
+ *   8. 等级 + star 都开（问答也开）：不管 —— 不拒绝、不查 star，只按「入群申请通知」开关发通知
  *
  * 运行：node test/join-rules.mjs
  */
@@ -21,6 +24,7 @@ process.env.QQSTARBOT_NO_BROWSER = '1'
 const realFetch = globalThis.fetch
 const approved = []
 const sentTexts = []
+const githubCalls = []
 
 globalThis.fetch = async (url, init = {}) => {
   const target = String(url)
@@ -38,13 +42,14 @@ globalThis.fetch = async (url, init = {}) => {
       return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })
     }
     if (target.includes('/messages')) {
-      sentTexts.push(String(body?.content ?? ''))
+      sentTexts.push(String(body?.content ?? body?.markdown?.content ?? ''))
       return new Response(JSON.stringify({ id: 'M1' }), { status: 200, headers: { 'content-type': 'application/json' } })
     }
     return new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } })
   }
   if (target.includes('api.github.com')) {
-    // 故意让 GitHub 查不到用户，用来证明「问答答对就不需要 star」
+    // github 一律查不到用户：用来证明「没去查 star」
+    githubCalls.push(target)
     return new Response('{}', { status: 404 })
   }
   return new Response('not found', { status: 404 })
@@ -70,34 +75,53 @@ class FakeSocket extends EventTarget {
 globalThis.WebSocket = FakeSocket
 
 const later = (ms) => new Promise((r) => setTimeout(r, ms))
-const { loadConfig, saveConfigPatch, readState, saveState } = await import('../lib/config.js')
+const { saveConfigPatch, readState, saveState } = await import('../lib/config.js')
+const PANEL_PORT = 18970
+const PANEL_TOKEN = 'rules-test-token-12345'
 saveConfigPatch({
-  port: 18970,
-  panelToken: 'rules-test-token-12345',
+  port: PANEL_PORT,
+  panelToken: PANEL_TOKEN,
   accounts: [
     { id: 'bot1', name: '机器人', appId: 'APP', appSecret: 'SEC', enabled: true },
     { id: 'bot2', name: '备用', appId: '', appSecret: '', enabled: false },
   ],
   qaTriggerMode: 'both',
 })
-const state = readState()
-state.groups = [{ id: 'g1', accountId: 'bot1', groupOpenid: 'GROUP-R', name: '规则群', starEnabled: false, repoUrl: '', pageToken: 'tr' }]
-state.qa = [{ id: 'qa1', question: '群规是什么', answer: '不许发广告', keywords: ['群规'], enabled: true, hits: 0, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }]
-// 问答开启；star 审核也开着（用来证明答对就不查 star）
-state.groupFeatures = { 'bot1:GROUP-R': { qa: true, joinAnswer: true, joinLevel: true } }
-state.joinAnswers = { 'bot1:GROUP-R': { enabled: true, question: '暗号是什么', answer: '芝麻开门' } }
-state.joinLevelRules = { 'bot1:GROUP-R': { enabled: true, minLevel: 30 } }
-saveState(state)
-// star 审核开启（配上项目）
-saveState((() => {
-  const s = readState()
-  s.groups[0].starEnabled = true
-  s.groups[0].repoUrl = 'https://github.com/owner/proj'
-  return s
-})())
+const seeded = readState()
+seeded.groups = [{ id: 'g1', accountId: 'bot1', groupOpenid: 'GROUP-R', name: '规则群', starEnabled: false, repoUrl: 'https://github.com/owner/proj', pageToken: 'tr' }]
+seeded.qa = [{ id: 'qa1', question: '群规是什么', answer: '不许发广告', keywords: ['群规'], enabled: true, hits: 0, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }]
+seeded.groupFeatures = { 'bot1:GROUP-R': { qa: true, joinAnswer: true } }
+// 第一段只开问答（等级、star 都关）
+seeded.joinAnswers = { 'bot1:GROUP-R': { enabled: true, question: '暗号是什么', answer: '芝麻开门' } }
+seeded.joinLevelRules = {}
+saveState(seeded)
 
 const serverModule = await import('../server.js')
 await later(400)
+
+// 配置改动统一走面板接口，改的是服务端内存里那份状态
+async function api(pathname, body) {
+  const response = await realFetch(`http://127.0.0.1:${PANEL_PORT}${pathname}?token=${PANEL_TOKEN}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body ?? {}),
+  })
+  return response.json()
+}
+const setLevel = async (enabled, minLevel) => {
+  await api('/api/group-rule', {
+    action: 'level', accountId: 'bot1', groupOpenid: 'GROUP-R', enabled, minLevel,
+    joinLevel: { enabled, minLevel },
+  })
+  await later(150)
+}
+const setStar = async (enabled) => {
+  await api('/api/group', {
+    action: 'save', accountId: 'bot1', groupOpenid: 'GROUP-R',
+    starEnabled: enabled, repoUrl: 'https://github.com/owner/proj',
+  })
+  await later(150)
+}
 
 let failures = 0
 function check(name, condition, detail = '') {
@@ -115,7 +139,25 @@ function emitMessage(text, { mentions = [], role = 'member' } = {}) {
   }))
 }
 
-// 1. 普通群友提问，问答库回答（B1 修复）
+let seq = 300
+function emitJoin({ memberOpenid, username, qqLevel = 0, answer = '芝麻开门' }) {
+  seq += 1
+  socket.dispatchEvent(new MessageEvent('message', {
+    data: JSON.stringify({
+      op: 0, s: seq, t: 'GROUP_JOIN_REQUEST',
+      d: {
+        group_openid: 'GROUP-R',
+        member_openid: memberOpenid,
+        join_request_id: `JR-${memberOpenid}`,
+        username,
+        qq_level: qqLevel,
+        verify_info: { review_qa_list: [{ question: '暗号是什么', answer }] },
+      },
+    }),
+  }))
+}
+
+// 1. 普通群友提问，问答库回答
 sentTexts.length = 0
 emitMessage('群规是什么')
 await later(500)
@@ -127,7 +169,6 @@ sentTexts.length = 0
 emitMessage('我刚看了下群规是什么来着，忘了')
 await later(500)
 check('keyword 模式闲聊不误触发', !sentTexts.some((t) => t.includes('不许发广告')), JSON.stringify(sentTexts))
-// 整句命中仍然回答
 sentTexts.length = 0
 emitMessage('群规')
 await later(500)
@@ -143,45 +184,74 @@ sentTexts.length = 0
 emitMessage('群规是什么', { mentions: [{ is_you: true }] })
 await later(500)
 check('at 模式 @ 机器人会回答', sentTexts.some((t) => t.includes('不许发广告')), JSON.stringify(sentTexts))
-
-// 4. 入群问答答对 → 直接同意（GitHub 查不到也不影响）
 saveConfigPatch({ qaTriggerMode: 'both' })
-approved.length = 0
-socket.dispatchEvent(new MessageEvent('message', {
-  data: JSON.stringify({ op: 0, s: 99, t: 'GROUP_JOIN_REQUEST',
-    d: { group_openid: 'GROUP-R', member_openid: 'J-OK', join_request_id: 'JR-OK', username: '答对的',
-      verify_info: { review_qa_list: [{ question: '暗号是什么', answer: '芝麻开门' }] } } }),
-}))
-await later(600)
-check('入群问答答对直接同意（不查 GitHub）', approved.some((a) => a.target.includes('/J-OK') && a.op === 'approve'), JSON.stringify(approved))
 
-// 5. 入群问答答错 → 拒绝
+// ── 第一段：只开问答（等级、star 都关）──────────────────────────────
+// 4. 答对 → 直接同意
 approved.length = 0
-sentTexts.length = 0
-socket.dispatchEvent(new MessageEvent('message', {
-  data: JSON.stringify({ op: 0, s: 100, t: 'GROUP_JOIN_REQUEST',
-    d: { group_openid: 'GROUP-R', member_openid: 'J-BAD', join_request_id: 'JR-BAD', username: '答错的',
-      verify_info: { review_qa_list: [{ question: '暗号是什么', answer: '开门' }] } } }),
-}))
-await later(600)
-check('入群问答答错被拒绝', !approved.some((a) => a.target.includes('/J-BAD')) && sentTexts.some((t) => t.includes('没答对')), JSON.stringify({ approved, sentTexts }))
+emitJoin({ memberOpenid: 'J-OK', username: '答对的', answer: '芝麻开门' })
+await later(700)
+check('只开问答：答对直接同意', approved.some((a) => a.target.includes('/J-OK') && a.op === 'approve'), JSON.stringify(approved))
 
-// 6. QQ 等级低 → 拒绝
+// 5. 答错 → 不管（不拒绝、不回复）
 approved.length = 0
 sentTexts.length = 0
-socket.dispatchEvent(new MessageEvent('message', {
-  data: JSON.stringify({ op: 0, s: 101, t: 'GROUP_JOIN_REQUEST',
-    d: { group_openid: 'GROUP-R', member_openid: 'J-LOW', join_request_id: 'JR-LOW', username: '小号',
-      qq_level: 5, verify_info: { review_qa_list: [{ question: '暗号是什么', answer: '芝麻开门' }] } } }),
-}))
-await later(600)
-check('QQ 等级低于门槛被拒绝', !approved.some((a) => a.target.includes('/J-LOW')) && sentTexts.some((t) => t.includes('等级不足')), JSON.stringify({ approved, sentTexts }))
+emitJoin({ memberOpenid: 'J-BAD', username: '答错的', answer: '开门' })
+await later(700)
+check('只开问答：答错不拒绝、不回复（转人工）',
+  !approved.some((a) => a.target.includes('/J-BAD')) && !sentTexts.some((t) => t.includes('没答对')),
+  JSON.stringify({ approved, sentTexts }))
 
-// 7. 每条申请都会被审一遍，并留下记录
-const st = readState()
-check('申请留下审核记录', (st.history ?? []).some((h) => String(h.memberOpenid ?? '').includes('J-')), JSON.stringify((st.history ?? []).map((h) => h.memberOpenid)))
-check('自动通过的申请会从待处理列表移除', !(st.pendingJoins ?? []).some((p) => p.memberOpenid === 'J-OK'),
-  JSON.stringify((st.pendingJoins ?? []).map((p) => p.memberOpenid)))
+// ── 第二段：问答 + 等级都开 ─────────────────────────────────────────
+await setLevel(true, 30)
+// 6. 答对但等级没到 → 不管
+approved.length = 0
+sentTexts.length = 0
+emitJoin({ memberOpenid: 'J-LOW', username: '小号', qqLevel: 5, answer: '芝麻开门' })
+await later(700)
+check('问答+等级：答案对但等级没到 → 不自动同意、也不拒绝',
+  !approved.some((a) => a.target.includes('/J-LOW')) && !sentTexts.some((t) => t.includes('等级不足')),
+  JSON.stringify({ approved, sentTexts }))
+
+// 7. 答对且等级到位 → 自动同意
+approved.length = 0
+emitJoin({ memberOpenid: 'J-HIGH', username: '高等级', qqLevel: 45, answer: '芝麻开门' })
+await later(700)
+check('问答+等级：等级到位且答案对 → 自动同意', approved.some((a) => a.target.includes('/J-HIGH') && a.op === 'approve'), JSON.stringify(approved))
+
+// 7.1 等级到位但答案错 → 不管（等级审核要求答案也对）
+approved.length = 0
+emitJoin({ memberOpenid: 'J-HIGHBAD', username: '高等级答错', qqLevel: 45, answer: '乱填' })
+await later(700)
+check('问答+等级：等级够但答案错 → 不自动同意', !approved.some((a) => a.target.includes('/J-HIGHBAD')), JSON.stringify(approved))
+
+// ── 第三段：等级 + star 都开 → 不管，只按通知开关发通知 ──────────────
+await setStar(true)
+const starState = readState()
+const starGroup = starState.groups.find((item) => item.groupOpenid === 'GROUP-R')
+check('（前置）star 审核已开着', starGroup?.starEnabled === true, JSON.stringify({ starEnabled: starGroup?.starEnabled }))
+
+approved.length = 0
+sentTexts.length = 0
+githubCalls.length = 0
+emitJoin({ memberOpenid: 'J-BOTH', username: '双开的人', qqLevel: 45, answer: '芝麻开门' })
+await later(900)
+check('等级+star 同开：不自动同意、也不拒绝',
+  !approved.some((a) => a.target.includes('/J-BOTH')), JSON.stringify(approved))
+check('等级+star 同开：不去查 GitHub star', githubCalls.length === 0, JSON.stringify(githubCalls))
+check('等级+star 同开：群里收到入群申请通知（按通知开关）',
+  sentTexts.some((t) => t.includes('新入群申请')), JSON.stringify(sentTexts))
+const afterBoth = readState()
+check('等级+star 同开：申请留在待处理列表',
+  (afterBoth.pendingJoins ?? []).some((p) => p.memberOpenid === 'J-BOTH'),
+  JSON.stringify((afterBoth.pendingJoins ?? []).map((p) => p.memberOpenid)))
+
+// 8. 审核记录
+const finalState = readState()
+check('申请留下审核记录', (finalState.history ?? []).some((h) => String(h.memberOpenid ?? '').includes('J-')),
+  JSON.stringify((finalState.history ?? []).map((h) => h.memberOpenid)))
+check('自动通过的申请会从待处理列表移除', !(finalState.pendingJoins ?? []).some((p) => p.memberOpenid === 'J-OK'),
+  JSON.stringify((finalState.pendingJoins ?? []).map((p) => p.memberOpenid)))
 
 console.log(failures === 0 ? '\n全部通过' : `\n${failures} 项失败`)
 serverModule.server.close()
