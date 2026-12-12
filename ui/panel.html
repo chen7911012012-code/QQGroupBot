@@ -784,6 +784,8 @@ function renderJoin() {
       return '<label class="check" style="flex:1 1 130px"><input type="checkbox" data-feature="' + esc(key) + '|' + esc(feature) + '"' + (f[feature] ? ' checked' : '') + '> ' + esc(label) + '</label>';
     }).join('');
     var jv = joinVerifyRule(item);
+    var whitelistRules = state.joinWhitelistRules || {};
+    var wl = whitelistRules[key] || {};
     var failAction = jv.failAction === 'mute' ? 'mute' : 'kick';
     var muteMinutes = jv.muteMinutes == null ? 60 : jv.muteMinutes;
     var publicHint = state.publicBaseUrl ? '' : '<div class="muted" style="margin-top:6px;color:var(--warn)">需要先配置公网地址，否则 QQ 拉不到验证码图片</div>';
@@ -803,6 +805,16 @@ function renderJoin() {
       + '<label class="check"><input type="checkbox" data-w-en="' + esc(key) + '"' + (w.enabled ? ' checked' : '') + '> 入群欢迎</label>'
       + '<label class="field muted" style="display:block;margin-top:6px">欢迎语<textarea data-w-text="' + esc(key) + '" placeholder="欢迎 {user} 入群">' + esc(w.text || '') + '</textarea></label>'
       + '<div class="row" style="margin-top:8px"><button class="ghost sm" data-save-w="' + esc(key) + '">保存欢迎语</button></div>'
+      + '<div class="split"></div>'
+      + '<div style="font-weight:600;margin-bottom:6px">名单链接自动同意入群</div>'
+      + '<div class="muted">填一个放 QQ 号的名单链接（内容随时更新都行）。申请人的 QQ 号在名单里就直接同意；不在名单里不做任何处理，照旧转人工。</div>'
+      + '<label class="check"><input type="checkbox" data-wl-en="' + esc(key) + '"' + (wl.enabled ? ' checked' : '') + '> 启用名单自动同意</label>'
+      + '<label class="field muted" style="display:block;margin-top:6px">名单链接<input data-wl-url="' + esc(key) + '" value="' + esc(wl.url || '') + '" placeholder="https://example.com/qq-list.txt"></label>'
+      + '<div class="row" style="margin-top:8px"><button class="ghost sm" data-save-wl="' + esc(key) + '">保存名单设置</button>'
+      + '<button class="ghost sm" data-refresh-wl="' + esc(key) + '">刷新名单</button></div>'
+      + '<div class="muted" style="margin-top:6px">' + (wl.enabled
+        ? ('已启用 · 名单里现在有 ' + (Number(wl.count) || 0) + ' 个 QQ 号' + (wl.error ? ' · 上次错误：' + esc(wl.error) : ''))
+        : (wl.url ? '未启用' : '还没配置名单链接')) + '</div>'
       + '<div class="split"></div>'
       + '<div class="muted" style="margin-bottom:6px">本群功能开关</div>'
       + '<div class="row">' + checks + '</div>'
@@ -1225,6 +1237,26 @@ document.addEventListener('click', function (event) {
         joinLevel: { enabled: checked('[data-jl-en="' + key2 + '"]'), minLevel: lvl }
       });
     }, '等级规则已保存');
+    return;
+  }
+  if (button.dataset.saveWl) {
+    var keyWl = button.dataset.saveWl;
+    var pWl = splitKey(keyWl);
+    act(function () {
+      return api('/api/join-whitelist', {
+        action: 'save', accountId: pWl.accountId, groupOpenid: pWl.groupOpenid,
+        enabled: checked('[data-wl-en="' + keyWl + '"]'),
+        url: val('[data-wl-url="' + keyWl + '"]')
+      });
+    }, '名单设置已保存');
+    return;
+  }
+  if (button.dataset.refreshWl) {
+    var keyWlR = button.dataset.refreshWl;
+    var pWlR = splitKey(keyWlR);
+    act(function () {
+      return api('/api/join-whitelist', { action: 'refresh', accountId: pWlR.accountId, groupOpenid: pWlR.groupOpenid });
+    }, '名单已刷新');
     return;
   }
   if (button.dataset.saveW) {
