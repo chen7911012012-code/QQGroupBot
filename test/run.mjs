@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import { extractUsername, normalizeUsername, parseRepo, createGitHubClient } from '../lib/github.js'
 import { renderTemplate } from '../lib/audit.js'
 import { extractJoinRequest } from '../lib/bot.js'
+import { extractQQNumbers } from '../lib/join-whitelist.js'
 
 let pass = 0
 const failures = []
@@ -163,6 +164,25 @@ await testAsync('两个群各查自己的项目', async () => {
   assert.equal(a.repo, 'aaa/proj-a')
   assert.equal(b.repo, 'bbb/proj-b')
   assert.ok(seen.length >= 1, 'star 核对应走 /users/{user}/starred')
+})
+
+console.log('名单链接解析')
+test('纯文本每行一个', () => assert.equal(extractQQNumbers('123456789\n987654321').size, 2))
+test('逗号空格混排', () => assert.equal(extractQQNumbers('123456789, 987654321；555555').size, 3))
+test('JSON 数组/对象', () => {
+  assert.equal(extractQQNumbers('{"list":[{"qq":"123456789"},{"uin":987654321}]}').size, 2)
+  assert.equal(extractQQNumbers('[123456789,"987654321"]').size, 2)
+})
+test('HTML 页面里夹着 QQ 号', () => assert.equal(extractQQNumbers('<td>123456789</td>').size, 1))
+test('13 位以上长数字不算 QQ 号', () => assert.equal(extractQQNumbers('1734567890123').size, 0))
+test('空内容返回空集合', () => {
+  assert.equal(extractQQNumbers('').size, 0)
+  assert.equal(extractQQNumbers('没有号码').size, 0)
+})
+test('入群申请里的 QQ 号从 requester_uin 取', () => {
+  const parsed = extractJoinRequest({ group_openid: 'G', member_openid: 'M', requester_uin: 123456789 })
+  assert.equal(parsed.qq, '123456789')
+  assert.equal(extractJoinRequest({ group_openid: 'G', member_openid: 'M' }).qq, '')
 })
 
 console.log(failures.length === 0 ? `\n全部通过（${pass} 项）` : `\n${failures.length} 项失败：${failures.join('、')}`)
