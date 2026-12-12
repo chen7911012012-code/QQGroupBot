@@ -807,13 +807,14 @@ function renderJoin() {
       + '<div class="row" style="margin-top:8px"><button class="ghost sm" data-save-w="' + esc(key) + '">保存欢迎语</button></div>'
       + '<div class="split"></div>'
       + '<div style="font-weight:600;margin-bottom:6px">名单链接自动同意入群</div>'
-      + '<div class="muted">填一个放 QQ 号的名单链接（内容随时更新都行）。申请人的 QQ 号在名单里就直接同意；不在名单里不做任何处理，照旧转人工。</div>'
+      + '<div class="muted">填一个放 QQ 号的名单链接（内容随时更新都行）。申请人的 QQ 号在名单里就自动同意；不在名单里按下面的设置处理。开了多个审核时，必须全部通过才会自动同意。</div>'
       + '<label class="check"><input type="checkbox" data-wl-en="' + esc(key) + '"' + (wl.enabled ? ' checked' : '') + '> 启用名单自动同意</label>'
       + '<label class="field muted" style="display:block;margin-top:6px">名单链接<input data-wl-url="' + esc(key) + '" value="' + esc(wl.url || '') + '" placeholder="https://example.com/qq-list.txt"></label>'
+      + '<label class="muted" style="display:block;margin-top:6px">名单外处理<select data-wl-outside="' + esc(key) + '"><option value="ignore"' + (wl.outside === 'reject' ? '' : ' selected') + '>不管（转人工）</option><option value="reject"' + (wl.outside === 'reject' ? ' selected' : '') + '>自动拒绝</option></select></label>'
       + '<div class="row" style="margin-top:8px"><button class="ghost sm" data-save-wl="' + esc(key) + '">保存名单设置</button>'
       + '<button class="ghost sm" data-refresh-wl="' + esc(key) + '">刷新名单</button></div>'
       + '<div class="muted" style="margin-top:6px">' + (wl.enabled
-        ? ('已启用 · 名单里现在有 ' + (Number(wl.count) || 0) + ' 个 QQ 号' + (wl.error ? ' · 上次错误：' + esc(wl.error) : ''))
+        ? ('已启用 · 名单里现在有 ' + (Number(wl.count) || 0) + ' 个 QQ 号 · 名单外：' + (wl.outside === 'reject' ? '自动拒绝' : '不管') + (wl.error ? ' · 上次错误：' + esc(wl.error) : ''))
         : (wl.url ? '未启用' : '还没配置名单链接')) + '</div>'
       + '<div class="split"></div>'
       + '<div class="muted" style="margin-bottom:6px">本群功能开关</div>'
@@ -1246,7 +1247,8 @@ document.addEventListener('click', function (event) {
       return api('/api/join-whitelist', {
         action: 'save', accountId: pWl.accountId, groupOpenid: pWl.groupOpenid,
         enabled: checked('[data-wl-en="' + keyWl + '"]'),
-        url: val('[data-wl-url="' + keyWl + '"]')
+        url: val('[data-wl-url="' + keyWl + '"]'),
+        outside: val('[data-wl-outside="' + keyWl + '"]') === 'reject' ? 'reject' : 'ignore'
       });
     }, '名单设置已保存');
     return;
