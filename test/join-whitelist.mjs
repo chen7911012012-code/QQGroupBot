@@ -146,12 +146,15 @@ function emitJoin({ memberOpenid, username, qq = '', verifyQa = [] }) {
 // 1. 名单里的 QQ 号 → 自动同意
 await setWhitelist(true, 'https://list.example.com/qq.txt')
 await later(300)
-whitelistFetches.length = 0
+const fetchesAfterSave = whitelistFetches.length
+await later(2200)
 approved.length = 0
 emitJoin({ memberOpenid: 'WL-IN', username: '名单内', qq: '111111111' })
 await later(900)
 check('名单里的 QQ 号自动同意入群', approved.some((a) => a.target.includes('/WL-IN') && a.op === 'approve'), JSON.stringify(approved))
-check('拉过名单链接', whitelistFetches.length > 0, JSON.stringify(whitelistFetches))
+check('保存设置时就会先拉一次名单', fetchesAfterSave > 0, `${fetchesAfterSave} 次`)
+check('每次入群申请都会重新拉最新名单', whitelistFetches.length > fetchesAfterSave,
+  `${fetchesAfterSave} → ${whitelistFetches.length}`)
 
 // 2. 名单外的 QQ 号 → 不自动同意、也不拒绝（转人工）
 approved.length = 0
