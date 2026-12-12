@@ -92,8 +92,8 @@ await testAsync('用户不存在', async () => {
 await testAsync('已 star 通过', async () => {
   globalThis.fetch = async (url) => {
     const target = String(url)
+    if (target.includes('/starred')) return new Response(JSON.stringify([{ full_name: 'owner/repo' }]), { status: 200 })
     if (target.includes('/users/')) return new Response(JSON.stringify({ login: 'Octocat', html_url: 'https://github.com/Octocat' }), { status: 200 })
-    if (target.includes('/stargazers/')) return new Response(null, { status: 204 })
     return new Response('{}', { status: 404 })
   }
   const client = createGitHubClient({ getToken: () => '', logger: { warn() {} } })
@@ -106,6 +106,7 @@ await testAsync('已 star 通过', async () => {
 await testAsync('没 star', async () => {
   globalThis.fetch = async (url) => {
     const target = String(url)
+    if (target.includes('/starred')) return new Response(JSON.stringify([]), { status: 200 })
     if (target.includes('/users/')) return new Response(JSON.stringify({ login: 'octocat' }), { status: 200 })
     return new Response('{}', { status: 404 })
   }
@@ -119,8 +120,9 @@ await testAsync('缓存命中不重复请求', async () => {
   globalThis.fetch = async (url) => {
     calls += 1
     const target = String(url)
+    if (target.includes('/starred')) return new Response(JSON.stringify([{ full_name: 'owner/repo' }]), { status: 200 })
     if (target.includes('/users/')) return new Response(JSON.stringify({ login: 'octocat' }), { status: 200 })
-    return new Response(null, { status: 204 })
+    return new Response('{}', { status: 404 })
   }
   const client = createGitHubClient({ getToken: () => '', logger: { warn() {} } })
   await client.verify('octocat', 'https://github.com/owner/repo')
@@ -131,8 +133,9 @@ await testAsync('缓存命中不重复请求', async () => {
 await testAsync('额度用完给出提示', async () => {
   globalThis.fetch = async (url) => {
     const target = String(url)
+    if (target.includes('/starred')) return new Response('{}', { status: 403 })
     if (target.includes('/users/')) return new Response(JSON.stringify({ login: 'octocat' }), { status: 200 })
-    return new Response('{}', { status: 403 })
+    return new Response('{}', { status: 404 })
   }
   const client = createGitHubClient({ getToken: () => '', logger: { warn() {} } })
   const result = await client.verify('octocat', 'https://github.com/owner/repo')
@@ -144,12 +147,12 @@ await testAsync('两个群各查自己的项目', async () => {
   const seen = []
   globalThis.fetch = async (url) => {
     const target = String(url)
-    if (target.includes('/users/')) return new Response(JSON.stringify({ login: 'octocat' }), { status: 200 })
-    if (target.includes('/stargazers/')) {
+    if (target.includes('/starred')) {
       seen.push(target)
       // 只给 groupA 的项目点过 star
-      return target.includes('/repos/aaa/proj-a/') ? new Response(null, { status: 204 }) : new Response('{}', { status: 404 })
+      return new Response(JSON.stringify([{ full_name: 'aaa/proj-a' }]), { status: 200 })
     }
+    if (target.includes('/users/')) return new Response(JSON.stringify({ login: 'octocat' }), { status: 200 })
     return new Response('{}', { status: 404 })
   }
   const client = createGitHubClient({ getToken: () => '', logger: { warn() {} } })
@@ -159,7 +162,7 @@ await testAsync('两个群各查自己的项目', async () => {
   assert.equal(b.ok, false)
   assert.equal(a.repo, 'aaa/proj-a')
   assert.equal(b.repo, 'bbb/proj-b')
-  assert.equal(new Set(seen).size, 2)
+  assert.ok(seen.length >= 1, 'star 核对应走 /users/{user}/starred')
 })
 
 console.log(failures.length === 0 ? `\n全部通过（${pass} 项）` : `\n${failures.length} 项失败：${failures.join('、')}`)
