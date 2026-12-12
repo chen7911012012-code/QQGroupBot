@@ -111,8 +111,8 @@ async function getState() {
   const response = await realFetch(`http://127.0.0.1:${PANEL_PORT}/api/state?token=${PANEL_TOKEN}`)
   return response.json()
 }
-const setWhitelist = (enabled, url) => api('/api/join-whitelist', {
-  action: 'save', accountId: 'bot1', groupOpenid: 'GROUP-W', enabled, url,
+const setWhitelist = (enabled, url, outside) => api('/api/join-whitelist', {
+  action: 'save', accountId: 'bot1', groupOpenid: 'GROUP-W', enabled, url, ...(outside ? { outside } : {}),
 })
 const setAnswer = (enabled, answer) => api('/api/group-rule', {
   action: 'save', accountId: 'bot1', groupOpenid: 'GROUP-W',
@@ -193,23 +193,42 @@ emitJoin({ memberOpenid: 'WL-OFF', username: '开关关了', qq: '111111111' })
 await later(900)
 check('关掉开关后不再自动同意', !approved.some((a) => a.target.includes('/WL-OFF')), JSON.stringify(approved))
 
-// 6. 名单没命中时，原来的问答规则照常工作
-await later(2200)
-whitelistText = '111111111'
+// 6. 名单外即使问答答对也不放行（名单是硬门槛）
 await setWhitelist(true, 'https://list.example.com/qq.txt')
 await setAnswer(true, '开门')
 await later(300)
 approved.length = 0
 emitJoin({ memberOpenid: 'WL-QA', username: '名单外但答对', qq: '888888888', verifyQa: [{ question: '暗号', answer: '开门' }] })
 await later(900)
-check('名单外的人仍然可以靠入群问答自动通过', approved.some((a) => a.target.includes('/WL-QA') && a.op === 'approve'), JSON.stringify(approved))
+check('名单外即使答对也不自动同意（名单是硬门槛，转人工）',
+  !approved.some((a) => a.target.includes('/WL-QA')), JSON.stringify(approved))
 
-// 7. 名单里的人在问答规则不满足时也直接放行（名单优先）
-await setAnswer(true, '别的答案')
+// 7. 名单内 + 问答都通过 → 才自动同意（全部通过才批）
 approved.length = 0
-emitJoin({ memberOpenid: 'WL-PRIORITY', username: '名单内答错', qq: '111111111', verifyQa: [{ question: '暗号', answer: '乱填的' }] })
+emitJoin({ memberOpenid: 'WL-ALL-OK', username: '名单内答对', qq: '111111111', verifyQa: [{ question: '暗号', answer: '开门' }] })
 await later(900)
-check('名单里的申请优先放行（不受问答答案影响）', approved.some((a) => a.target.includes('/WL-PRIORITY') && a.op === 'approve'), JSON.stringify(approved))
+check('名单内且问答也对 → 自动同意（全部通过才批）',
+  approved.some((a) => a.target.includes('/WL-ALL-OK') && a.op === 'approve'), JSON.stringify(approved))
+
+// 7.1 名单内但问答答错 → 不自动同意（也必须全部通过）
+approved.length = 0
+emitJoin({ memberOpenid: 'WL-HALF', username: '名单内答错', qq: '111111111', verifyQa: [{ question: '暗号', answer: '乱填的' }] })
+await later(900)
+check('名单内但问答答错 → 不自动同意（全部通过才批）',
+  !approved.some((a) => a.target.includes('/WL-HALF')), JSON.stringify(approved))
+
+// 7.2 名单外 + 设置为「自动拒绝」→ 自动拒绝
+await setWhitelist(true, 'https://list.example.com/qq.txt', 'reject')
+await later(2200)
+whitelistText = '111111111'
+await later(100)
+approved.length = 0
+emitJoin({ memberOpenid: 'WL-REJECT', username: '名单外被拒', qq: '999999999' })
+await later(900)
+check('名单外且设置为「自动拒绝」→ 自动拒绝',
+  approved.some((a) => a.target.includes('/WL-REJECT') && (a.op === 'decline' || a.op === 'reject')), JSON.stringify(approved))
+await setWhitelist(true, 'https://list.example.com/qq.txt', 'ignore')
+await setAnswer(false, '开门')
 
 const finalSnapshot = await getState()
 const finalAudit = finalSnapshot.joinWhitelist?.last ?? null
