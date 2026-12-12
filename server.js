@@ -169,6 +169,33 @@ async function syncOneBotGroups() {
   return { ok: true, ...stats, state: snapshot() }
 }
 
+/**
+ * 机器人进入任何群聊都先发「请加主人」提示（只在群里发，私聊不发）。
+ * 同一个群只发一次；机器人被移出群后会清记录，再进群重新发。
+ * 发送失败不记「已发过」，下次事件还能再试。
+ */
+async function sendJoinBanner(accountId, groupOpenid, groupName = '') {
+  const config = getConfig()
+  if (config.joinBannerEnabled === false) return
+  const openid = String(groupOpenid ?? '')
+  if (openid.length === 0) return
+  const key = `${accountId}:${openid}`
+  if (state.joinBanners[key] === true) return
+  const text = String(config.joinBannerText ?? '').trim() || '请加主人3645411938开启功能'
+  state.joinBanners[key] = true
+  persist()
+  try {
+    const bot = botForGroup(accountId, openid)
+    if (bot === null) throw new Error('机器人账号未配置')
+    await bot.sendGroupText(openid, text)
+    logger.info(`[${accountId}] 已向新群 ${groupName || openid} 发送开功能提示`)
+  } catch (error) {
+    delete state.joinBanners[key]
+    persist()
+    logger.warn(`[${accountId}] 新群开功能提示发送失败：${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
 function createBots() {
   const config = getConfig()
   for (const profile of config.accounts) {
@@ -205,6 +232,18 @@ function createBots() {
         logger.info(`[${profile.name}] 新群登记：${groupName || groupOpenid}`)
         persistNow()
         broadcast()
+      }
+      // 机器人进入任何群聊都先发「请加主人」提示（只在群里发，私聊不发；被移出群后重进会重发）
+      void sendJoinBanner(accountId, groupOpenid, groupName).catch(() => {})
+    })
+    bot.addEventListener('groupRemoved', (event) => {
+      const { accountId, groupOpenid } = event.detail
+      if (groupOpenid.length === 0) return
+      const key = `${accountId}:${groupOpenid}`
+      if (state.joinBanners[key] === true) {
+        delete state.joinBanners[key]
+        persist()
+        logger.info(`[${profile.name}] 机器人被移出群 ${groupOpenid}，已重置开功能提示记录（再次进群会重发）`)
       }
     })
     attachBotListeners(bot)
@@ -1782,6 +1821,22 @@ onebot.onMessage = (record) => {
 
 onebot.onNotice = (payload) => {
   const group = state.groups.find((item) => String(item.groupId ?? '') === String(payload.group_id ?? ''))
+  if (payload.notice_type === 'group_increase') {
+    const selfId = String(onebot.status.selfId ?? '')
+    const userId = String(payload.user_id ?? '')
+    // 机器人自己被拉进群：发「请加主人」提示（官方 GROUP_ADD_ROBOT 偶尔不下发，靠这条兜底）
+    if (selfId.length > 0 && userId === selfId) {
+      let target = group
+      if (target === undefined) {
+        registerOneBotGroups([{ group_id: payload.group_id, group_name: '' }])
+        target = findGroupByGroupId(configuredAccountId(), String(payload.group_id ?? '')) ?? undefined
+      }
+      if (target !== undefined) {
+        void sendJoinBanner(target.accountId, target.groupOpenid, target.name).catch(() => {})
+      }
+      return
+    }
+  }
   if (group === undefined) return
   if (payload.notice_type === 'group_increase') {
     void handleOneBotMemberAdd({ accountId: group.accountId, group, payload }).catch((error) => {
