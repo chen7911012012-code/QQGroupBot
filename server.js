@@ -372,6 +372,46 @@ function enableFeature(accountId, groupOpenid, name) {
 function isFeatureOn(accountId, groupOpenid, name) {
   return getGroupFeatures(accountId, groupOpenid)[name] === true
 }
+/** 只改某个功能的开关（不动其它功能），供群管理卡片/自动流程联动用。 */
+function setFeatureFlag(accountId, groupOpenid, name, enabled) {
+  const key = groupKey(accountId, groupOpenid)
+  const features = getGroupFeatures(accountId, groupOpenid)
+  if (features[name] === (enabled === true)) return features
+  features[name] = enabled === true
+  state.groupFeatures[key] = features
+  persist()
+  return features
+}
+/**
+ * 违禁词卡（群管理）↔ 各群「群功能开关」的违禁词 保持同步：
+ * 总开关开着且在生效范围内 → 该群的违禁词功能点开；否则关掉。
+ * 以前两边各管各的，出现「群管理里配了违禁词，群功能没开、实际不生效」。
+ */
+function applyModerationFeatureScope() {
+  const moderation = state.moderation ?? {}
+  const enabled = moderation.enabled === true
+  const scope = Array.isArray(moderation.groups) ? moderation.groups : []
+  for (const group of state.groups) {
+    const inScope = scope.length === 0 || scope.includes(group.groupOpenid)
+    setFeatureFlag(group.accountId, group.groupOpenid, 'moderation', enabled && inScope)
+  }
+}
+/** 群功能开关里勾/去掉「违禁词」时，把群管理那边的生效范围一起改。 */
+function syncModerationScopeForGroup(accountId, groupOpenid, on) {
+  if (state.moderation === null || typeof state.moderation !== 'object') state.moderation = normalizeModeration({})
+  const scope = Array.isArray(state.moderation.groups) ? [...state.moderation.groups] : []
+  const has = scope.includes(groupOpenid)
+  if (on === true) {
+    if (state.moderation.enabled !== true) state.moderation.enabled = true
+    // 空列表 = 全部群，不用单独加
+    if (scope.length > 0 && !has) scope.push(groupOpenid)
+  } else if (has) {
+    const index = scope.indexOf(groupOpenid)
+    scope.splice(index, 1)
+  }
+  state.moderation.groups = scope
+  persist()
+}
 function featuresRules() {
   const rules = {}
   for (const group of state.groups) {
@@ -1028,6 +1068,8 @@ async function handleGroupApi({ req, res, url, resolved }) {
     if (kind === 'welcome') {
       if (state.groupWelcomes == null) state.groupWelcomes = {}
       state.groupWelcomes[key] = { enabled: body.enabled === true, text: String(body.text ?? '').slice(0, 500), updatedAt: new Date().toISOString() }
+      // 欢迎卡片和「群功能开关」里的入群欢迎保持一致，避免「卡片开了但功能没开、实际不发」
+      setFeatureFlag(group.accountId, group.groupOpenid, 'welcome', body.enabled === true)
     } else if (kind === 'joinAnswer') {
       const answer = String(body.answer ?? '').trim()
       if (body.enabled === true && answer.length === 0) throw new Error('启用前要填正确答案')
@@ -1069,6 +1111,16 @@ async function handleGroupApi({ req, res, url, resolved }) {
       const patch = {}
       for (const name of GROUP_FEATURE_KEYS) patch[name] = picked.includes(name)
       setGroupFeatures(group.accountId, group.groupOpenid, patch)
+      // 勾上/去掉「违禁词」时，群管理里的违禁词生效范围一起改，保证两边同步
+      syncModerationScopeForGroup(group.accountId, group.groupOpenid, picked.includes('moderation'))
+      // 勾上「入群欢迎」时，如果本群已经有欢迎语，顺手把卡片开关点亮（没配文案就等用户自己填）
+      if (picked.includes('welcome')) {
+        const welcomeRule = state.groupWelcomes[key]
+        if (welcomeRule && typeof welcomeRule === 'object' && String(welcomeRule.text ?? '').trim().length > 0) {
+          welcomeRule.enabled = true
+          welcomeRule.updatedAt = new Date().toISOString()
+        }
+      }
     } else {
       throw new Error('未知的设置类型')
     }
@@ -2853,6 +2905,11 @@ const server = createServer(async (req, res) => {
       if (accountId.length === 0 || groupOpenid.length === 0) throw new Error('缺少账号或群')
       const patch = body.features !== null && typeof body.features === 'object' ? body.features : body
       const features = setGroupFeatures(accountId, groupOpenid, patch)
+      // 群功能开关里勾/去「违禁词」→ 群管理违禁词生效范围同步
+      const wantedModeration = Object.prototype.hasOwnProperty.call(patch, 'moderation')
+        ? patch.moderation === true
+        : (Array.isArray(body.enabled) ? body.enabled.includes('moderation') : features.moderation === true)
+      syncModerationScopeForGroup(accountId, groupOpenid, wantedModeration)
       persistNow()
       broadcast()
       json(res, 200, { ok: true, features, rules: featuresRules(), state: snapshot() })
@@ -2894,7 +2951,8 @@ const server = createServer(async (req, res) => {
       } else if (action === 'welcome') {
         rule = { enabled: body.enabled === true, text: String(body.text ?? '').slice(0, 2000), updatedAt: new Date().toISOString() }
         state.groupWelcomes[key] = rule
-        enableFeature(accountId, groupOpenid, 'welcome')
+        // 欢迎卡片 ↔ 群功能开关里的入群欢迎同步（关掉卡片时功能开关也跟着关）
+        setFeatureFlag(accountId, groupOpenid, 'welcome', body.enabled === true)
       } else {
         const incoming = body.joinAnswer ?? body.joinLevel ?? body.welcome ?? body
         if (body.joinAnswer !== undefined && body.joinAnswer !== null && typeof body.joinAnswer === 'object') {
@@ -2918,7 +2976,7 @@ const server = createServer(async (req, res) => {
         if (body.welcome !== undefined && body.welcome !== null && typeof body.welcome === 'object') {
           rule = { enabled: body.welcome.enabled === true, text: String(body.welcome.text ?? '').slice(0, 2000), updatedAt: new Date().toISOString() }
           state.groupWelcomes[key] = rule
-          enableFeature(accountId, groupOpenid, 'welcome')
+          setFeatureFlag(accountId, groupOpenid, 'welcome', body.welcome.enabled === true)
         }
         if (body.joinVerify !== undefined && body.joinVerify !== null && typeof body.joinVerify === 'object') {
           const failAction = body.joinVerify.failAction === 'mute' ? 'mute' : 'kick'
@@ -3044,6 +3102,7 @@ const server = createServer(async (req, res) => {
           ...body,
           words,
         })
+        applyModerationFeatureScope()
         persistNow()
         broadcast()
         json(res, 200, { ok: true, moderation: { ...state.moderation }, state: snapshot() })
@@ -3552,6 +3611,7 @@ const server = createServer(async (req, res) => {
     if (url.pathname === '/api/moderation-scope') {
       if (Array.isArray(body.groups)) {
         state.moderation = { ...state.moderation, groups: body.groups.map((item) => String(item ?? '')).filter(Boolean).slice(0, 100) }
+        applyModerationFeatureScope()
         persistNow()
       }
       json(res, 200, { ok: true, groups: state.moderation?.groups ?? [], state: snapshot() })
