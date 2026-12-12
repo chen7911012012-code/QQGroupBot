@@ -905,6 +905,12 @@ function groupPageState(resolved) {
       repoUrl: String(group.repoUrl ?? ''),
       repoSlug: parseRepo(group.repoUrl)?.slug ?? '',
     },
+    // 名单链接自动同意入群（本群独立）
+    joinWhitelist: {
+      enabled: state.joinWhitelistRules?.[key]?.enabled === true,
+      url: String(state.joinWhitelistRules?.[key]?.url ?? ''),
+      ...auditor.whitelist.statusFor(key),
+    },
     features,
     featureKeys: GROUP_FEATURE_KEYS,
   }
@@ -997,6 +1003,22 @@ async function handleGroupApi({ req, res, url, resolved }) {
       group.starEnabled = body.enabled === true
       group.repoUrl = repoUrl.slice(0, 200)
       group.updatedAt = new Date().toISOString()
+    } else if (kind === 'joinWhitelist') {
+      // 名单链接自动同意入群：只对本群生效
+      const url = String(body.url ?? '').trim().slice(0, 500)
+      if (body.enabled === true && !/^https?:\/\//i.test(url)) throw new Error('启用前要填 http(s) 开头的名单链接')
+      if (state.joinWhitelistRules == null) state.joinWhitelistRules = {}
+      state.joinWhitelistRules[key] = { enabled: body.enabled === true, url, updatedAt: new Date().toISOString() }
+      auditor.whitelist.invalidate(url)
+      enableFeature(group.accountId, group.groupOpenid, 'joinRequest')
+      if (body.enabled === true && url.length > 0) {
+        // 保存时先拉一次，界面上马上能看到名单里有几个 QQ 号
+        await auditor.whitelist.refresh(url).catch(() => {})
+      }
+      persistNow()
+      broadcast()
+      json(res, 200, { ok: true, joinWhitelist: auditor.whitelist.statusFor(key), state: snapshot() })
+      return
     } else if (kind === 'features') {
       const picked = Array.isArray(body.enabled) ? body.enabled.map((k) => String(k)) : []
       const patch = {}
