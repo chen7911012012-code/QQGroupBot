@@ -1008,7 +1008,13 @@ async function handleGroupApi({ req, res, url, resolved }) {
       const url = String(body.url ?? '').trim().slice(0, 500)
       if (body.enabled === true && !/^https?:\/\//i.test(url)) throw new Error('启用前要填 http(s) 开头的名单链接')
       if (state.joinWhitelistRules == null) state.joinWhitelistRules = {}
-      state.joinWhitelistRules[key] = { enabled: body.enabled === true, url, updatedAt: new Date().toISOString() }
+      state.joinWhitelistRules[key] = {
+        enabled: body.enabled === true,
+        url,
+        // 名单外怎么处理：ignore=不管（默认）/ reject=自动拒绝
+        outside: body.outside === 'reject' ? 'reject' : 'ignore',
+        updatedAt: new Date().toISOString(),
+      }
       auditor.whitelist.invalidate(url)
       enableFeature(group.accountId, group.groupOpenid, 'joinRequest')
       if (body.enabled === true && url.length > 0) {
@@ -2940,7 +2946,16 @@ const server = createServer(async (req, res) => {
         const enabled = body.enabled === true
         if (enabled && !/^https?:\/\//i.test(url)) throw new Error('要开启名单自动同意，请先填一个 http(s) 开头的名单链接')
         const key = groupKey(accountId, groupOpenid)
-        const rule = { enabled, url, updatedAt: new Date().toISOString() }
+        const previous = state.joinWhitelistRules[key]
+        const rule = {
+          enabled,
+          url,
+          // 名单外怎么处理：ignore=不管（默认）/ reject=自动拒绝；没传就沿用上次
+          outside: body.outside === undefined
+            ? (previous?.outside === 'reject' ? 'reject' : 'ignore')
+            : (body.outside === 'reject' ? 'reject' : 'ignore'),
+          updatedAt: new Date().toISOString(),
+        }
         state.joinWhitelistRules[key] = rule
         enableFeature(accountId, groupOpenid, 'joinRequest')
         auditor.whitelist.invalidate(url)
