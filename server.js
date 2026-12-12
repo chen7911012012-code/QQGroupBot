@@ -2422,6 +2422,9 @@ function snapshot() {
     qa: state.qa,
     joinAnswers: state.joinAnswers,
     joinLevelRules: state.joinLevelRules,
+    // 名单链接自动同意入群（每个群一份；链接里的 QQ 号会随时更新）
+    joinWhitelistRules: state.joinWhitelistRules ?? {},
+    joinWhitelist: { last: state.lastWhitelistAudit ?? null },
     joinVerifyRules: state.joinVerifyRules ?? {},
     groupWelcomes: state.groupWelcomes,
     groupFeatures: state.groupFeatures,
@@ -2879,6 +2882,61 @@ const server = createServer(async (req, res) => {
           joinVerify: state.joinVerifyRules[groupKey(group.accountId, group.groupOpenid)] ?? { enabled: false, failAction: getConfig().joinVerifyFailAction, muteMinutes: getConfig().joinVerifyMuteMinutes },
         },
       ])), state: snapshot() })
+      return
+    }
+
+    // ── 名单链接自动同意入群（每个群一份） ────────────────────────────────
+    if (url.pathname === '/api/join-whitelist') {
+      const action = String(body.action ?? 'list')
+      if (action === 'list') {
+        json(res, 200, { ok: true, rules: state.joinWhitelistRules ?? {}, last: state.lastWhitelistAudit ?? null, state: snapshot() })
+        return
+      }
+      if (action === 'refresh') {
+        const accountId = String(body.accountId ?? '')
+        const groupOpenid = String(body.groupOpenid ?? '').trim()
+        const key = groupKey(accountId, groupOpenid)
+        if (!auditor.whitelist.ruleFor(key)) throw new Error('这个群没开启名单链接自动同意，或还没填名单链接')
+        const status = await auditor.whitelist.refreshGroup(key)
+        json(res, 200, { ok: true, status, state: snapshot() })
+        return
+      }
+      if (action === 'test') {
+        const accountId = String(body.accountId ?? '')
+        const groupOpenid = String(body.groupOpenid ?? '').trim()
+        const qq = String(body.qq ?? '').trim()
+        if (!/^\d{5,12}$/.test(qq)) throw new Error('填一个 QQ 号来核对')
+        const result = await auditor.whitelist.match(groupKey(accountId, groupOpenid), qq)
+        json(res, 200, { ok: true, result: { qq, ...result }, state: snapshot() })
+        return
+      }
+      if (action === 'save') {
+        const accountId = String(body.accountId ?? '')
+        const groupOpenid = String(body.groupOpenid ?? '').trim()
+        if (accountId.length === 0 || groupOpenid.length === 0) throw new Error('缺少账号或群')
+        const url = String(body.url ?? '').trim().slice(0, 500)
+        const enabled = body.enabled === true
+        if (enabled && !/^https?:\/\//i.test(url)) throw new Error('要开启名单自动同意，请先填一个 http(s) 开头的名单链接')
+        const key = groupKey(accountId, groupOpenid)
+        const rule = { enabled, url, updatedAt: new Date().toISOString() }
+        state.joinWhitelistRules[key] = rule
+        enableFeature(accountId, groupOpenid, 'joinRequest')
+        auditor.whitelist.invalidate(url)
+        persistNow()
+        broadcast()
+        let status = auditor.whitelist.statusFor(key)
+        if (enabled && url.length > 0) {
+          try {
+            await auditor.whitelist.refresh(url)
+            status = auditor.whitelist.statusFor(key)
+          } catch {
+            // 拉取失败不影响保存，状态里会带错误
+          }
+        }
+        json(res, 200, { ok: true, rule, status, state: snapshot() })
+        return
+      }
+      json(res, 400, { ok: false, error: '未知操作' })
       return
     }
 
