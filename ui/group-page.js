@@ -120,6 +120,14 @@ section{display:none}section.on{display:block}
       <div class="muted" id="starHint"></div>
     </div>
     <div class="card">
+      <h2>名单链接自动同意入群（本群）</h2>
+      <p class="muted">填一个放 QQ 号的名单链接（内容随时更新都行）。申请人 QQ 号在名单里就直接同意入群；不在名单里不做任何处理，照旧转人工。</p>
+      <label class="check"><input type="checkbox" id="wlOn"> 启用</label>
+      <input id="wlUrl" placeholder="名单链接，例如 https://example.com/qq-list.txt">
+      <div class="row" style="margin-top:8px"><button class="sm" id="wlSave">保存</button></div>
+      <div class="muted" id="wlHint"></div>
+    </div>
+    <div class="card">
       <h2>群功能开关</h2>
       <div id="featureGrid"></div>
       <div class="row" style="margin-top:10px"><button class="sm" id="featureSave">保存开关</button></div>
@@ -212,6 +220,13 @@ function render() {
   $('starOn').checked = st.enabled === true;
   if (document.activeElement !== $('starRepo')) $('starRepo').value = st.repoUrl || '';
   $('starHint').textContent = st.repoSlug ? '当前项目：' + st.repoSlug : '还没配置项目';
+  // 名单链接自动同意
+  var wl = data.joinWhitelist || {};
+  $('wlOn').checked = wl.enabled === true;
+  if (document.activeElement !== $('wlUrl')) $('wlUrl').value = wl.url || '';
+  $('wlHint').textContent = wl.enabled === true
+    ? '已启用 · 名单里现在有 ' + (Number(wl.count) || 0) + ' 个 QQ 号'
+    : (wl.url ? '未启用' : '还没配置名单链接');
   // 功能开关
   var features = data.features || {};
   var keys = Object.keys(FEATURE_LABELS);
@@ -221,7 +236,8 @@ function render() {
   }).join('');
   // 设置权限
   ['welcomeOn', 'welcomeText', 'welcomeSave', 'qaOn', 'qaQuestion', 'qaAnswer', 'qaSave',
-    'levelOn', 'levelMin', 'levelSave', 'starOn', 'starRepo', 'starSave', 'featureSave'].forEach(function (id) {
+    'levelOn', 'levelMin', 'levelSave', 'starOn', 'starRepo', 'starSave',
+    'wlOn', 'wlUrl', 'wlSave', 'featureSave'].forEach(function (id) {
     var el = $(id);
     if (el) el.disabled = !p.settings;
   });
@@ -274,6 +290,14 @@ $('levelSave').onclick = function () {
 $('starSave').onclick = function () {
   api('/gapi/settings', { kind: 'joinStar', enabled: $('starOn').checked, repoUrl: $('starRepo').value.trim() })
     .then(function () { toast('star 审核已保存', true); location.reload(); }).catch(function (e) { toast(e.message, false); });
+};
+$('wlSave').onclick = function () {
+  api('/gapi/settings', { kind: 'joinWhitelist', enabled: $('wlOn').checked, url: $('wlUrl').value.trim() })
+    .then(function (res) {
+      var info = (res && res.joinWhitelist) || {};
+      toast(info.enabled ? '名单设置已保存（' + (Number(info.count) || 0) + ' 个 QQ 号）' : '名单设置已保存', true);
+      render();
+    }).catch(function (e) { toast(e.message, false); });
 };
 $('featureSave').onclick = function () {
   var picked = [];
