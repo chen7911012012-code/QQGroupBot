@@ -1,4 +1,4 @@
-/**
+﻿/**
  * QQ Star Bot —— 本机服务。
  *
  * 一个进程同时跑多个 QQ 官方机器人账号（默认两个槽位），每个账号各自连接、
@@ -432,9 +432,12 @@ function logEntry(entry) {
   persist()
   broadcast()
 }
-async function safeSend(bot, groupOpenid, text, kind) {
+async function safeSend(bot, groupOpenid, text, kind, passive = {}) {
   try {
-    await sendTextToGroup({ accountId: bot.id, bot, groupOpenid, text })
+    await sendTextToGroup({
+      accountId: bot.id, bot, groupOpenid, text,
+      msgId: String(passive?.msgId ?? ''), reference: String(passive?.reference ?? ''),
+    })
     logEntry({ accountId: bot.id, accountName: bot.name, groupOpenid, text, level: 'info', kind })
     return true
   } catch (error) {
@@ -1189,7 +1192,7 @@ async function callModel(prompt, { system = '', maxTokens = 300 } = {}) {
  * AI 聊天：群功能 chat 开启时，@机器人 或私聊会得到模型回答。
  * 先用问答库命中（便宜），未命中再调模型。
  */
-async function tryChat({ accountId, bot, groupOpenid, data, text, isPrivate = false }) {
+async function tryChat({ accountId, bot, groupOpenid, data, text, isPrivate = false, passive = {} }) {
   if (!isFeatureOn(accountId, groupOpenid, 'chat') && !isPrivate) return false
   if (isPrivate && getConfig().privateChatEnabled !== true) return false
   if (text.length === 0) return false
@@ -1204,7 +1207,7 @@ async function tryChat({ accountId, bot, groupOpenid, data, text, isPrivate = fa
     if (answer.length > 0) {
       match.entry.hits = (Number(match.entry.hits) || 0) + 1
       if (isPrivate) await bot.sendC2CText(groupOpenid, answer)
-      else await safeSend(bot, groupOpenid, answer, 'chat')
+      else await safeSend(bot, groupOpenid, answer, 'chat', passive)
       persist()
       return true
     }
@@ -1217,11 +1220,11 @@ async function tryChat({ accountId, bot, groupOpenid, data, text, isPrivate = fa
     // 模型不可用：给一句柔和兜底，不让用户觉得机器人死了
     const fallback = '这个我暂时答不上来，换个问法试试？'
     if (isPrivate) await bot.sendC2CText(groupOpenid, fallback)
-    else await safeSend(bot, groupOpenid, fallback, 'chat')
+    else await safeSend(bot, groupOpenid, fallback, 'chat', passive)
     return true
   }
   if (isPrivate) await bot.sendC2CText(groupOpenid, reply.slice(0, 1500))
-  else await safeSend(bot, groupOpenid, reply.slice(0, 1500), 'chat')
+  else await safeSend(bot, groupOpenid, reply.slice(0, 1500), 'chat', passive)
   logEntry({
     accountId, accountName: bot.name, groupOpenid,
     text: `AI 回复：${text.slice(0, 30)} → ${reply.slice(0, 30)}`, level: 'info', kind: 'chat',
@@ -1260,7 +1263,7 @@ function fortuneFor(seed) {
 /**
  * 今日运势：群里直接发「今日运势」，每人每天一次，图文一条。
  */
-async function tryFortune({ accountId, bot, groupOpenid, data, text }) {
+async function tryFortune({ accountId, bot, groupOpenid, data, text, passive = {} }) {
   const clean = String(text ?? '').replace(/\s+/g, '').trim()
   if (!/^[/／]?(今日运势|运势|抽签)$/u.test(clean)) return false
   if (!isFeatureOn(accountId, groupOpenid, 'fortune')) return false
@@ -1276,7 +1279,7 @@ async function tryFortune({ accountId, bot, groupOpenid, data, text }) {
       `今天已经抽过了：${cached.level}（运势 ${cached.luck}）`,
       `${cached.good} · ${cached.bad}`,
       `明天再来～`,
-    ].join('\n'), null)
+    ].join('\n'), null, passive)
     return true
   }
   const result = fortuneFor(`${accountId}:${groupOpenid}:${memberOpenid}:${dayKey}`)
@@ -1287,7 +1290,7 @@ async function tryFortune({ accountId, bot, groupOpenid, data, text }) {
     result.text,
     `${result.good} · ${result.bad}`,
   ]
-  await sendRichSafe(bot, groupOpenid, lines.join('\n'), picture)
+  await sendRichSafe(bot, groupOpenid, lines.join('\n'), picture, passive)
   logEntry({
     accountId, accountName: bot.name, groupOpenid,
     text: `${name} 抽运势：${result.level}`, level: 'info', kind: 'fortune',
@@ -1488,7 +1491,7 @@ function usedCheckinPoolFiles() {
  * 签到：群里发「签到」，每人每天一次，随机加分。
  * 成功时**文字和图片合成一条消息**（以前分两条发，图片总是跟不上）。
  */
-async function tryCheckIn({ accountId, bot, groupOpenid, data, text }) {
+async function tryCheckIn({ accountId, bot, groupOpenid, data, text, passive = {} }) {
   const clean = String(text ?? '').replace(/\s+/g, '').trim()
   if (!/^[/／]?(签到|打卡)$/u.test(clean)) return false
   if (!isFeatureOn(accountId, groupOpenid, 'checkin')) return false
@@ -1508,7 +1511,7 @@ async function tryCheckIn({ accountId, bot, groupOpenid, data, text }) {
     ]
     await sendRichSafe(bot, groupOpenid, bodyLines.join('\n'), record.imageUrl
       ? { url: record.imageUrl, width: 640, height: 900, alt: name }
-      : null)
+      : null, passive)
     return true
   }
 
@@ -1535,7 +1538,7 @@ async function tryCheckIn({ accountId, bot, groupOpenid, data, text }) {
   ].filter(Boolean)
 
   // 关键：文字 + 图 **一条消息**
-  await sendRichSafe(bot, groupOpenid, bodyLines.join('\n'), picture)
+  await sendRichSafe(bot, groupOpenid, bodyLines.join('\n'), picture, passive)
   state.checkins[key] = record
   logEntry({
     accountId, accountName: bot.name, groupOpenid,
@@ -1547,22 +1550,24 @@ async function tryCheckIn({ accountId, bot, groupOpenid, data, text }) {
   return true
 }
 
-/** 发图文一条消息；图片出问题时退回纯文字。 */
-async function sendRichSafe(bot, groupOpenid, text, picture) {
+/** 发图文一条消息；图片出问题时退回纯文字。passive = { msgId, reference } 时走被动回复（带引用）。 */
+async function sendRichSafe(bot, groupOpenid, text, picture, passive = {}) {
   const options = picture && picture.url
     ? { url: picture.url, width: picture.width || 640, height: picture.height || 900, alt: picture.alt || '图片' }
     : {}
+  const msgId = String(passive?.msgId ?? '')
+  const reference = String(passive?.reference ?? '')
   try {
     if (options.url) {
-      await sendRichToGroup({ accountId: bot.id, bot, groupOpenid, text, options })
+      await sendRichToGroup({ accountId: bot.id, bot, groupOpenid, text, options: { ...options, msgId, reference } })
       return true
     }
-    await sendTextToGroup({ accountId: bot.id, bot, groupOpenid, text })
+    await sendTextToGroup({ accountId: bot.id, bot, groupOpenid, text, msgId, reference })
     return true
   } catch (error) {
     logger.warn(`图文发送失败，退回纯文字：${error instanceof Error ? error.message : String(error)}`)
     try {
-      await sendTextToGroup({ accountId: bot.id, bot, groupOpenid, text })
+      await sendTextToGroup({ accountId: bot.id, bot, groupOpenid, text, msgId, reference })
       return true
     } catch (err) {
       logger.warn(`纯文字也发失败：${err instanceof Error ? err.message : String(err)}`)
@@ -1591,7 +1596,7 @@ function rememberSentMessage(accountId, groupOpenid, result) {
  *   at      = 只在 @机器人 时回答
  *   both    = 两者都认（@ 时宽松匹配，未 @ 只认关键词）
  */
-async function tryAnswerQa({ accountId, bot, groupOpenid, data, text }) {
+async function tryAnswerQa({ accountId, bot, groupOpenid, data, text, passive = {} }) {
   if (!isFeatureOn(accountId, groupOpenid, 'qa')) return false
   const config = getConfig()
   const mode = ['keyword', 'at', 'both'].includes(String(config.qaTriggerMode)) ? String(config.qaTriggerMode) : 'both'
@@ -1612,7 +1617,7 @@ async function tryAnswerQa({ accountId, bot, groupOpenid, data, text }) {
   const answer = String(match.entry.answer ?? '')
   if (answer.length === 0) return false
   match.entry.hits = (Number(match.entry.hits) || 0) + 1
-  await safeSend(bot, groupOpenid, answer, 'qa')
+  await safeSend(bot, groupOpenid, answer, 'qa', passive)
   logEntry({
     accountId, accountName: bot.name, groupOpenid,
     text: `问答命中：${text.slice(0, 30)} → ${answer.slice(0, 30)}`, level: 'info', kind: 'qa',
@@ -2027,7 +2032,7 @@ function botForGroup(accountId, groupOpenid) {
   }
 }
 
-async function sendTextToGroup({ accountId, bot, groupOpenid, text }) {
+async function sendTextToGroup({ accountId, bot, groupOpenid, text, msgId = '', reference = '' }) {
   const adapter = botForGroup(accountId, groupOpenid) ?? bot
   if (adapter === null) throw new Error('账号实例不存在')
   if (adapter.isOneBotOnly === true) {
@@ -2036,7 +2041,7 @@ async function sendTextToGroup({ accountId, bot, groupOpenid, text }) {
     return { ok: true, via: 'onebot', result }
   }
   try {
-    const result = await adapter.sendGroupText(groupOpenid, text)
+    const result = await adapter.sendGroupText(groupOpenid, text, { msgId, reference })
     rememberSentMessage(accountId, groupOpenid, result)
     return { ok: true, via: 'official', result }
   } catch (officialError) {
@@ -2083,6 +2088,32 @@ async function sendRichToGroup({ accountId, bot, groupOpenid, text, options = {}
   }
 }
 
+/**
+ * 事件里的「引用索引」：`message_scene.ext` 里 `msg_idx=REFIDX_…`。
+ * 客户端要画引用气泡，`message_reference.message_id` 必须填这个索引，
+ * 不是事件的 `id`（那是 `ROBOT1.0_…` 消息 id，填进去只会变成普通被动回复）。
+ */
+function messageRefIndex(data) {
+  const ext = Array.isArray(data?.message_scene?.ext) ? data.message_scene.ext : []
+  for (const item of ext) {
+    const match = /^msg_idx=(.+)$/i.exec(String(item ?? '').trim())
+    if (match !== null) {
+      const value = match[1].trim()
+      if (value.length > 0) return value
+    }
+  }
+  const inline = /<(?:qqbot-)?(?:reply|quote|reference)\b[^>]*\bid="([^"]+)"/i.exec(String(data?.content ?? ''))
+  return inline !== null ? inline[1].trim() : ''
+}
+
+/** 一条入站消息对应的被动回复上下文：回哪条 + 引用哪条。 */
+function passiveContext(data) {
+  return {
+    msgId: String(data?.id ?? '').trim(),
+    reference: messageRefIndex(data),
+  }
+}
+
 async function handleGroupMessage({ accountId, data }) {
   const groupOpenid = String(data?.group_openid ?? '')
   if (groupOpenid.length === 0) return
@@ -2093,6 +2124,8 @@ async function handleGroupMessage({ accountId, data }) {
   const messageId = String(data?.id ?? '')
   const text = parseGroupMessageText(data)
   rememberOfficialMessage(accountId, data)
+  // 被动回复上下文：回复哪条消息 + 引用索引（REFIDX_…）
+  const passive = passiveContext(data)
 
   // 活跃度：记下最后发言时间，沉默清理要用
   const memberKey = `${accountId}:${groupOpenid}:${String(author?.member_openid ?? '')}`
@@ -2140,25 +2173,25 @@ async function handleGroupMessage({ accountId, data }) {
 
   // ── 签到：任何人发「签到」都算 ────────────────────────────────────────
   if (text.length > 0 && !moderated) {
-    const checked = await tryCheckIn({ accountId, bot, groupOpenid, data, text })
+    const checked = await tryCheckIn({ accountId, bot, groupOpenid, data, text, passive })
     if (checked) return
   }
 
   // ── 今日运势 ──────────────────────────────────────────────────────────
   if (text.length > 0 && !moderated) {
-    const fortune = await tryFortune({ accountId, bot, groupOpenid, data, text })
+    const fortune = await tryFortune({ accountId, bot, groupOpenid, data, text, passive })
     if (fortune) return
   }
 
   // ── AI 聊天（@机器人 才会接） ─────────────────────────────────────────
   if (text.length > 0 && !moderated) {
-    const chatted = await tryChat({ accountId, bot, groupOpenid, data, text })
+    const chatted = await tryChat({ accountId, bot, groupOpenid, data, text, passive })
     if (chatted) return
   }
 
   // ── 问答库自动回答：任何人问都答（不需要管理员） ─────────────────────
   if (text.length > 0 && !moderated) {
-    const answered = await tryAnswerQa({ accountId, bot, groupOpenid, data, text })
+    const answered = await tryAnswerQa({ accountId, bot, groupOpenid, data, text, passive })
     if (answered) return
   }
 
@@ -2197,7 +2230,7 @@ async function handleGroupMessage({ accountId, data }) {
       : `撤回失败：${result.error || '未知原因'}`
     action = result.recalled === true ? 'recall' : 'recall-failed'
     done = result.recalled === true
-    if (reply.length > 0) await safeSend(bot, groupOpenid, reply, 'group-command')
+    if (reply.length > 0) await safeSend(bot, groupOpenid, reply, 'group-command', passive)
     logEntry({
       accountId, accountName: bot.name, groupOpenid,
       text: `撤回：${text} → ${reply}`, level: done ? 'info' : 'warn', kind: 'group-command', action,
@@ -2288,7 +2321,7 @@ async function handleGroupMessage({ accountId, data }) {
     done = true
   }
   // 问答库已在 handleGroupMessage 开头统一处理（任何成员都能触发），这里不再重复
-  if (reply.length > 0) await safeSend(bot, groupOpenid, reply, action || 'group-command')
+  if (reply.length > 0) await safeSend(bot, groupOpenid, reply, action || 'group-command', passive)
   if (done || reply.length > 0) {
     logEntry({
       accountId, accountName: bot.name, groupOpenid,
