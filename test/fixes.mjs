@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 用户反馈的三个问题回归测试：
  *   1. 签到必须「文字 + 图片在同一条消息里」（不能拆成两条）
  *   2. 撤回只回一条提示（不能既报错又报成功），自己的消息能撤
@@ -135,12 +135,11 @@ check('签到消息里同时有图片和文字', md.includes('![') && /https?:\/
 check('签到没有拆成两条消息', sentMessages.filter((m) => String(m.body?.content ?? '').includes('签到')).length === 0,
   JSON.stringify(sentMessages.map((m) => m.body?.content)))
 check('签到用的是 msg_type=2（Markdown）', checkinMsgs[0]?.body?.msg_type === 2, String(checkinMsgs[0]?.body?.msg_type))
-// 引用气泡：message_reference.message_id 必须是事件里的 REFIDX 索引，不是消息 id
-check('签到消息带引用（message_reference 用 REFIDX 索引）',
-  checkinMsgs[0]?.body?.message_reference?.message_id === 'REFIDX_CK1==',
+// 图优先：QQ 客户端遇到「引用 + Markdown 图」会把 Markdown 整段降级成纯文本，
+// 图就不显示了（实测 2026-12-13：加引用后签到图消失，还多出一条重复文字）。
+check('签到图文消息不带引用（保证图能显示）',
+  checkinMsgs[0]?.body?.message_reference === undefined,
   JSON.stringify({ id: checkinMsgs[0]?.body?.msg_id, ref: checkinMsgs[0]?.body?.message_reference }))
-check('引用索引不会被当成消息 id 填进去', checkinMsgs[0]?.body?.message_reference?.message_id !== 'CK1',
-  JSON.stringify(checkinMsgs[0]?.body?.message_reference))
 
 // 同一天重复签到：仍然一条消息、沿用同一张图
 sentMessages.length = 0
