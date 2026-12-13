@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 用户反馈的三个问题回归测试：
  *   1. 签到必须「文字 + 图片在同一条消息里」（不能拆成两条）
  *   2. 撤回只回一条提示（不能既报错又报成功），自己的消息能撤
@@ -111,11 +111,13 @@ function check(name, condition, detail = '') {
   else { failures += 1; console.log(`  FAIL ${name}${detail ? ` — ${detail}` : ''}`) }
 }
 
-function emit(text, { role = 'member', id = 'E1', mentions = [] } = {}) {
+function emit(text, { role = 'member', id = 'E1', mentions = [], refIdx = '' } = {}) {
   socket.dispatchEvent(new MessageEvent('message', {
     data: JSON.stringify({
       op: 0, s: 30 + sentMessages.length, t: 'GROUP_AT_MESSAGE_CREATE',
       d: { id, content: text, group_openid: 'GROUP-F', mentions,
+        // 真实事件都带 message_scene.ext 里的 msg_idx=REFIDX_…：引用气泡要用它
+        ...(refIdx.length > 0 ? { message_scene: { source: 'default', ext: [`msg_idx=${refIdx}`, 'auth_token=t'] } } : {}),
         author: { member_openid: 'M-USER', member_nickname: '群友', member_role: role } },
     }),
   }))
@@ -123,7 +125,7 @@ function emit(text, { role = 'member', id = 'E1', mentions = [] } = {}) {
 
 // ── 1. 签到：文字 + 图片必须在同一条消息 ───────────────────────────────
 sentMessages.length = 0
-emit('签到', { id: 'CK1' })
+emit('签到', { id: 'CK1', refIdx: 'REFIDX_CK1==' })
 await later(900)
 const checkinMsgs = sentMessages.filter((m) => String(m.body?.markdown?.content ?? '').includes('签到成功'))
 check('签到发出了带图片的 Markdown 消息', checkinMsgs.length === 1, JSON.stringify(sentMessages.map((m) => m.body)))
@@ -133,6 +135,12 @@ check('签到消息里同时有图片和文字', md.includes('![') && /https?:\/
 check('签到没有拆成两条消息', sentMessages.filter((m) => String(m.body?.content ?? '').includes('签到')).length === 0,
   JSON.stringify(sentMessages.map((m) => m.body?.content)))
 check('签到用的是 msg_type=2（Markdown）', checkinMsgs[0]?.body?.msg_type === 2, String(checkinMsgs[0]?.body?.msg_type))
+// 引用气泡：message_reference.message_id 必须是事件里的 REFIDX 索引，不是消息 id
+check('签到消息带引用（message_reference 用 REFIDX 索引）',
+  checkinMsgs[0]?.body?.message_reference?.message_id === 'REFIDX_CK1==',
+  JSON.stringify({ id: checkinMsgs[0]?.body?.msg_id, ref: checkinMsgs[0]?.body?.message_reference }))
+check('引用索引不会被当成消息 id 填进去', checkinMsgs[0]?.body?.message_reference?.message_id !== 'CK1',
+  JSON.stringify(checkinMsgs[0]?.body?.message_reference))
 
 // 同一天重复签到：仍然一条消息、沿用同一张图
 sentMessages.length = 0
