@@ -98,6 +98,48 @@ await testAsync('配置保存回调生效', () => {
   assert.equal(saved.onebot.wsPort, 1234)
 })
 
+// 发送状态要显示 OneBot 自己的状态（get_status / get_version_info），不只是连接状态
+await testAsync('refreshStatus 拉 get_status 与 get_version_info 进状态', async () => {
+  const asked = []
+  manager.call = async (action) => {
+    asked.push(action)
+    if (action === 'get_status') {
+      return { online: true, good: true, stat: { message_received: 4605, message_sent: 12, last_message_time: 1797259287, startup_time: 1797092251 } }
+    }
+    if (action === 'get_version_info') {
+      return { app_name: 'LLOneBot', app_version: '9.0.13', protocol_version: 'v11' }
+    }
+    return null
+  }
+  await manager.refreshStatus()
+  const snap = manager.snapshot()
+  assert.deepEqual(asked.slice(0, 2), ['get_status', 'get_version_info'])
+  assert.equal(snap.online, true)
+  assert.equal(snap.good, true)
+  assert.equal(snap.oneBotStat.messageReceived, 4605)
+  assert.equal(snap.oneBotStat.messageSent, 12)
+  assert.equal(snap.oneBotVersion.appName, 'LLOneBot')
+  assert.equal(snap.oneBotVersion.appVersion, '9.0.13')
+  assert.equal(snap.oneBotVersion.protocolVersion, 'v11')
+  assert.match(snap.statusAt, /^\d{4}-\d{2}-\d{2}T/)
+})
+
+await testAsync('refreshStatus 失败时保留上一次状态', async () => {
+  const before = manager.snapshot()
+  manager.call = async () => { throw new Error('OneBot 未连接') }
+  await manager.refreshStatus()
+  const after = manager.snapshot()
+  assert.equal(after.online, before.online)
+  assert.equal(after.oneBotStat.messageReceived, 4605)
+})
+
+await testAsync('消息通道断开后 online/good 归零，不会假装在线', () => {
+  manager.status = { ...manager.status, channelConnected: false, online: false, good: false }
+  const snap = manager.snapshot()
+  assert.equal(snap.online, false)
+  assert.equal(snap.good, false)
+})
+
 manager.stop()
 await new Promise((resolve) => server.close(resolve))
 
