@@ -114,6 +114,16 @@ const seed = {
   groupFeatures: { 'bot1:GROUP-A': { qa: true, welcome: true, autoTalk: false, joinStar: true, joinAnswer: true, joinLevel: false, moderation: false, announce: false } },
   moderation: { enabled: true, words: ['广告', '代练'], muteAfter: 2, kickAfter: 3, muteMinutes: 10 },
   announcements: [{ id: 'a1', accountId: 'bot1', groupOpenid: 'GROUP-A', time: '09:00', text: '早上好', enabled: true }],
+  onebot: {
+    enabled: true, kind: 'llbot', running: true, wsPort: 3002, webuiOk: true,
+    channelConnected: true, channelError: '', messagesCached: 3, groupCount: 22,
+    lastGroupSyncAt: new Date().toISOString(), lastGroupSyncError: '',
+    // OneBot 自身状态：面板要显示在线/版本/收发统计，而不只是「在线」两个字
+    online: true, good: true,
+    oneBotStat: { messageReceived: 4605, messageSent: 12, lastMessageTime: 1797259287, startupTime: 1797092251 },
+    oneBotVersion: { appName: 'LLOneBot', appVersion: '9.0.13', protocolVersion: 'v11' },
+    statusAt: new Date().toISOString(),
+  },
 }
 
 let timerId = 0
@@ -188,6 +198,15 @@ check('公告：列表渲染', read('annRows').includes('早上好'))
 check('公告：群下拉.renderOptions', read('annGroup').includes('A 群'))
 check('发言：群下拉渲染', read('sendGroup').includes('B 群'))
 check('系统：当前版本回填', read('curVer').includes('1.0.0'))
+// OneBot 状态：显示 OneBot 自己的状态（在线 + 实现版本 + 收发统计），不只是连接状态
+check('系统：OneBot 状态显示在线与实现版本',
+  read('obStatus').includes('在线') && read('obStatus').includes('LLOneBot 9.0.13'),
+  read('obStatus'))
+check('系统：OneBot 状态显示收发消息统计',
+  read('obStatus').includes('收 4605') && read('obStatus').includes('发 12'),
+  read('obStatus'))
+check('系统：OneBot 状态徽标为正常色', String(elements.get('obStatus')?.className || '').includes('ok'),
+  String(elements.get('obStatus')?.className || ''))
 
 console.log(failures === 0 ? '\n全部通过' : `\n${failures} 项失败`)
 process.exit(failures === 0 ? 0 : 1)
