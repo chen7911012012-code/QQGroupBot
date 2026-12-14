@@ -913,8 +913,22 @@ function renderSystem() {
   var ob = state.onebot || {};
   var enabled = ob.config && ob.config.enabled === true;
   var running = ob.running === true;
-  $('obStatus').textContent = '状态：' + (enabled ? (running ? '在线' : '离线（自动重启中）') : '未开启');
-  $('obStatus').className = 'badge ' + (running ? 'ok' : (enabled ? 'warn' : ''));
+  var obConnected = ob.channelConnected === true;
+  var obLabel
+  if (!enabled && !obConnected) obLabel = '未开启'
+  else if (obConnected) {
+    obLabel = ob.online === true
+      ? (ob.good === false ? '在线（good=false）' : '在线')
+      : '已连接 / OneBot 未就绪'
+    if (ob.oneBotVersion && (ob.oneBotVersion.appName || ob.oneBotVersion.appVersion)) {
+      obLabel += ' · ' + [ob.oneBotVersion.appName, ob.oneBotVersion.appVersion].filter(Boolean).join(' ')
+    }
+    if (ob.oneBotStat) {
+      obLabel += ' · 收 ' + (ob.oneBotStat.messageReceived || 0) + ' / 发 ' + (ob.oneBotStat.messageSent || 0)
+    }
+  } else obLabel = running ? '连接中 / 未连接' : '离线（自动重启中）'
+  $('obStatus').textContent = '状态：' + obLabel;
+  $('obStatus').className = 'badge ' + ((obConnected && ob.online === true) || (running && enabled) ? 'ok' : (enabled || obConnected ? 'warn' : ''));
   var channel = ob.channelConnected === true;
   $('obChannel').textContent = '消息通道：' + (channel ? '已连接（可撤他人消息）' : '未连接');
   $('obChannel').className = 'badge ' + (channel ? 'ok' : 'warn');
