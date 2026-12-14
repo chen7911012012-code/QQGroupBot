@@ -1,4 +1,4 @@
-﻿/**
+/**
  * QQ Star Bot —— 本机服务。
  *
  * 一个进程同时跑多个 QQ 官方机器人账号（默认两个槽位），每个账号各自连接、
@@ -677,10 +677,11 @@ async function applyAutoRecall({ accountId, bot, groupOpenid, data, messageId, t
  * 图片要能被 QQ 平台拉取：本服务用 /verify/<id>.png 提供（不带 token，文件名是随机 id）。
  */
 const verifications = new Map()   // id → { code, at, members:Set, groupOpenid }
-const VERIFY_TTL_MS = 2 * 60_000
+// 验证有效期：默认 2 分钟（测试可用 QQSTARBOT_VERIFY_TTL_MS 调短，避免真等两分钟）
+const VERIFY_TTL_MS = Math.max(1, Number(process.env.QQSTARBOT_VERIFY_TTL_MS) || 2 * 60_000)
 const VERIFY_MAX_FAIL = 2
 
-function startVerification(accountId, groupOpenid, memberOpenid, memberName) {
+function startVerification(accountId, groupOpenid, memberOpenid, memberName, rule = {}) {
   const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
   const code = createCode(6)
   const entry = {
@@ -693,16 +694,65 @@ function startVerification(accountId, groupOpenid, memberOpenid, memberName) {
     at: Date.now(),
     failures: 0,
     sent: false,
+    failAction: rule.failAction === 'mute' ? 'mute' : 'kick',
+    muteMinutes: Number(rule.muteMinutes) || 60,
   }
   verifications.set(id, entry)
-  // 过期清理
-  setTimeout(() => {
-    if (verifications.has(id)) {
-      verifications.delete(id)
-      logger.info(`验证码过期：${memberName || memberOpenid}`)
-    }
-  }, VERIFY_TTL_MS).unref?.()
+  // 过期处理：2 分钟内没完成验证 → 按设置禁言/踢出（不是只把记录删掉）
+  entry.timer = setTimeout(() => {
+    void expireVerification(entry)
+  }, VERIFY_TTL_MS)
+  entry.timer.unref?.()
   return entry
+}
+
+/**
+ * 验证超时：新成员 2 分钟内没回验证码 → 按群设置禁言或踢出。
+ *
+ * 这里必须真的执行处罚。之前只是把验证记录删掉、写一行「验证码过期」日志，
+ * 表现就是「超时了但没禁言」。
+ */
+async function expireVerification(entry) {
+  if (!verifications.has(entry.id)) return
+  verifications.delete(entry.id)
+  if (entry.timer !== undefined) clearTimeout(entry.timer)
+  const name = entry.memberName || entry.memberOpenid
+  const bot = botForGroup(entry.accountId, entry.groupOpenid) ?? bots.get(entry.accountId) ?? null
+  if (bot === null) {
+    logEntry({
+      accountId: entry.accountId, accountName: '', groupOpenid: entry.groupOpenid, memberOpenid: entry.memberOpenid,
+      text: `${name} 未在 2 分钟内完成验证，账号不在线，无法自动处理`, level: 'warn', kind: 'join-verify',
+    })
+    return
+  }
+  const action = entry.failAction === 'mute' ? 'mute' : 'kick'
+  const minutes = Math.max(1, Math.min(43200, Math.round(Number(entry.muteMinutes) || 60)))
+  let ok = true
+  let detail = ''
+  try {
+    if (action === 'mute') {
+      await muteMemberWithFallback({ accountId: entry.accountId, bot, groupOpenid: entry.groupOpenid, memberOpenid: entry.memberOpenid, minutes })
+    } else {
+      await kickMemberWithFallback({ accountId: entry.accountId, bot, groupOpenid: entry.groupOpenid, memberOpenid: entry.memberOpenid })
+    }
+  } catch (error) {
+    ok = false
+    detail = error instanceof Error ? error.message : String(error)
+    logger.warn(`验证超时处理失败（${name}）：${detail}`)
+  }
+  logEntry({
+    accountId: entry.accountId, accountName: bot.name ?? '', groupOpenid: entry.groupOpenid, memberOpenid: entry.memberOpenid,
+    text: ok
+      ? `${name} 未在 2 分钟内完成验证，已${action === 'mute' ? `禁言 ${minutes} 分钟` : '移出群聊'}`
+      : `${name} 未在 2 分钟内完成验证，${action === 'mute' ? `禁言 ${minutes} 分钟` : '移出群聊'}失败：${detail}`,
+    level: ok ? 'info' : 'warn', kind: 'join-verify',
+  })
+  const notice = ok
+    ? `${name} 未在 2 分钟内完成验证，${action === 'mute' ? `已禁言 ${minutes} 分钟` : '已被移出群聊'}。`
+    : `⚠️ ${name} 未在 2 分钟内完成验证，${action === 'mute' ? '禁言' : '移出群聊'}没有执行成功（${detail}），请管理员手动处理。`
+  await safeSend(bot, entry.groupOpenid, notice, 'join-verify').catch(() => {})
+  persist()
+  broadcast()
 }
 
 /** 验证图地址（平台要能访问，所以用配置里的公网地址，没有就用局域网）。 */
@@ -744,7 +794,7 @@ async function handleJoinVerify({ accountId, bot, groupOpenid, memberOpenid, mem
   const rule = state.joinVerifyRules?.[groupKey(accountId, groupOpenid)] ?? {}
   const failAction = rule.failAction === 'mute' ? 'mute' : 'kick'
   const muteMinutes = Number(rule.muteMinutes) || 60
-  const entry = startVerification(accountId, groupOpenid, memberOpenid, memberName)
+  const entry = startVerification(accountId, groupOpenid, memberOpenid, memberName, { failAction, muteMinutes })
   entry.failAction = failAction
   entry.muteMinutes = muteMinutes
   const url = verifyImageUrl(entry.id)
@@ -794,8 +844,11 @@ async function tryVerifyCode({ accountId, bot, groupOpenid, data, text }) {
   entry.failures += 1
   if (entry.failures >= VERIFY_MAX_FAIL) {
     verifications.delete(entry.id)
+    if (entry.timer !== undefined) clearTimeout(entry.timer)
     const action = entry.failAction || String(getConfig().joinVerifyFailAction ?? 'kick')
     const minutes = entry.muteMinutes || Number(getConfig().joinVerifyMuteMinutes) || 60
+    let ok = true
+    let detail = ''
     try {
       if (action === 'mute') {
         await muteMemberWithFallback({ accountId, bot, groupOpenid, memberOpenid, minutes })
@@ -805,12 +858,17 @@ async function tryVerifyCode({ accountId, bot, groupOpenid, data, text }) {
         await safeSend(bot, groupOpenid, `${name} 验证失败 ${entry.failures} 次，已移出群聊。`, 'join-verify')
       }
     } catch (error) {
-      logger.warn(`验证失败处理失败：${error instanceof Error ? error.message : String(error)}`)
+      ok = false
+      detail = error instanceof Error ? error.message : String(error)
+      logger.warn(`验证失败处理失败：${detail}`)
+      await safeSend(bot, groupOpenid, `⚠️ ${name} 验证失败 ${entry.failures} 次，但${action === 'mute' ? '禁言' : '移出群聊'}没有执行成功（${detail}），请管理员手动处理。`, 'join-verify').catch(() => {})
     }
     logEntry({
       accountId, accountName: bot.name, groupOpenid, memberOpenid,
-      text: `${name} 验证失败 ${entry.failures} 次，已${action === 'mute' ? '禁言' : '移出'}`,
-      level: 'warn', kind: 'join-verify',
+      text: ok
+        ? `${name} 验证失败 ${entry.failures} 次，已${action === 'mute' ? '禁言' : '移出'}`
+        : `${name} 验证失败 ${entry.failures} 次，${action === 'mute' ? '禁言' : '移出'}失败：${detail}`,
+      level: ok ? 'warn' : 'error', kind: 'join-verify',
     })
   } else {
     await safeSend(bot, groupOpenid, `验证码不对，请再试一次（还可以错 ${VERIFY_MAX_FAIL - entry.failures} 次）。`, 'join-verify')
@@ -1945,22 +2003,37 @@ async function approveJoinWithFallback({ accountId, bot, groupOpenid, request, m
 
 async function muteMemberWithFallback({ accountId, bot, groupOpenid, memberOpenid, minutes = 10 }) {
   const mins = Math.max(1, Math.min(43200, Math.round(Number(minutes) || 10)))
+  let officialError = null
   try {
     return await bot.muteMember(groupOpenid, memberOpenid, mins)
-  } catch (officialError) {
-    const userId = String(memberOpenid ?? '')
-    const groupId = resolveNapcatGroupId(groupOpenid)
-    if (groupId.length > 0 && onebot.status.channelConnected === true && /^\d+$/.test(userId)) {
-      try {
-        return await onebot.call('set_group_ban', {
-          group_id: Number(groupId), user_id: Number(userId), duration: mins * 60,
-        }, 20_000)
-      } catch {
-        // 保留官方错误
-      }
+  } catch (error) {
+    officialError = error
+    // 平台对「已有禁言记录 / 刚被别的机器人禁言」的成员会拒 op=add，
+    // 退一步用 op=update，避免该禁言却没禁上。
+    try {
+      return await bot.api('POST', `/v2/groups/${encodeURIComponent(groupOpenid)}/restrict_chat_setting`, {
+        members: [{
+          op: 'update',
+          member_openid: memberOpenid,
+          mute_expire_at: new Date(Date.now() + mins * 60_000).toISOString(),
+        }],
+      })
+    } catch {
+      // 保留第一次的官方错误
     }
-    throw officialError
   }
+  const userId = String(memberOpenid ?? '')
+  const groupId = resolveNapcatGroupId(groupOpenid)
+  if (groupId.length > 0 && onebot.status.channelConnected === true && /^\d+$/.test(userId)) {
+    try {
+      return await onebot.call('set_group_ban', {
+        group_id: Number(groupId), user_id: Number(userId), duration: mins * 60,
+      }, 20_000)
+    } catch {
+      // 保留官方错误
+    }
+  }
+  throw officialError
 }
 
 async function kickMemberWithFallback({ accountId, bot, groupOpenid, memberOpenid }) {
@@ -3685,7 +3758,9 @@ const server = createServer(async (req, res) => {
       }
       if (action === 'check') {
         const result = await onebot.healthCheck()
-        json(res, 200, { ok: true, onebot: result, state: snapshot() })
+        // 顺便向 OneBot 要一次它自己的状态（online/good/收发统计），面板显示真实状态
+        if (onebot.snapshot().channelConnected === true) await onebot.refreshStatus().catch(() => {})
+        json(res, 200, { ok: true, onebot: onebot.snapshot(), state: snapshot() })
         return
       }
       if (action === 'restart') {
