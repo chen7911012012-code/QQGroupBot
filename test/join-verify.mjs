@@ -23,9 +23,13 @@ const realFetch = globalThis.fetch
 const muteCalls = []
 const kickCalls = []
 const sentTexts = []
+const recalls = []
 /** 让禁言接口按场景失败 */
 let muteAddFails = false
 let muteAllFails = false
+/** 群级禁言规则（GET restrict_chat_setting 的 global_rule） */
+let muteRule = null
+let muteQueries = 0
 
 globalThis.fetch = async (url, init = {}) => {
   const target = String(url)
@@ -36,6 +40,18 @@ globalThis.fetch = async (url, init = {}) => {
   if (target.endsWith('/gateway')) return new Response(JSON.stringify({ url: 'ws://mock' }), { status: 200, headers: { 'content-type': 'application/json' } })
   if (target.includes('api.sgroup.qq.com')) {
     const body = typeof init.body === 'string' ? JSON.parse(init.body) : undefined
+    const method = String(init.method ?? 'GET').toUpperCase()
+    if (method === 'GET' && target.includes('/restrict_chat_setting')) {
+      muteQueries += 1
+      return new Response(JSON.stringify({
+        global_rule: muteRule ?? { mode: 'none', schedule_rules: [], recurring_rules: [] },
+        members: [],
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    if (method === 'DELETE' && /\/messages\//.test(target)) {
+      recalls.push({ target })
+      return new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
     if (target.includes('/restrict_chat_setting')) {
       const member = body?.members?.[0] ?? {}
       muteCalls.push({ op: member.op, member: member.member_openid, expire: member.mute_expire_at })
@@ -196,6 +212,80 @@ check('回错的数字只记失败、不禁言', !muteCalls.some((call) => call.
   JSON.stringify(muteCalls))
 check('回错后提示还能错几次', sentTexts.some((text) => text.includes('验证码不对')),
   JSON.stringify(sentTexts.slice(-3)))
+
+// 5. 群里全员禁言期间入群：先不验证、不建倒计时；禁言结束后第一条消息触发验证（5 分钟）
+muteRule = { mode: 'always', schedule_rules: [], recurring_rules: [] }
+muteCalls.length = 0
+sentTexts.length = 0
+recalls.length = 0
+emitMemberAdd('V-MUTED', '禁言时进群')
+await later(1200)
+check('禁言期间入群：发提示、不发验证码', sentTexts.some((text) => text.includes('检测到禁言')),
+  JSON.stringify(sentTexts))
+check('禁言期间入群：不建倒计时、不会超时禁言', !muteCalls.some((call) => call.member === 'V-MUTED'), JSON.stringify(muteCalls))
+check('禁言期间入群：日志写明验证延后',
+  verifyLogs(await getState(), 'V-MUTED').some((entry) => String(entry.text).includes('已延后'))
+  || verifyLogs(await getState(), '禁言时进群').some((entry) => String(entry.text).includes('已延后')),
+  JSON.stringify(verifyLogs(await getState(), '禁言').map((entry) => entry.text)))
+
+// 禁言仍在进行时发言：只提示还在禁言中，不开始验证
+sentTexts.length = 0
+emitMessage('V-MUTED', '我来了')
+await later(200)
+check('禁言仍在时发言：提示还在禁言中', sentTexts.some((text) => text.includes('仍在禁言中')),
+  JSON.stringify(sentTexts.slice(-2)))
+check('禁言仍在时发言：不发验证码、不处罚', !muteCalls.some((call) => call.member === 'V-MUTED')
+  && !sentTexts.some((text) => text.includes('5 分钟内')), JSON.stringify({ muteCalls, sentTexts }))
+
+// 禁言结束：第一条消息撤回并开始 5 分钟验证
+muteRule = null
+sentTexts.length = 0
+recalls.length = 0
+emitMessage('V-MUTED', '禁言结束了')
+await later(200)
+check('禁言结束后第一条消息立即撤回', recalls.some((item) => item.target.includes('/messages/EV-V-MUTED')),
+  JSON.stringify(recalls).slice(0, 200))
+check('禁言结束后第一条消息 @ 对方开始 5 分钟验证',
+  sentTexts.some((text) => text.includes('5 分钟') && text.includes('V-MUTED')),
+  JSON.stringify(sentTexts.slice(-3)))
+check('禁言结束后触发验证时不算处罚', !muteCalls.some((call) => call.member === 'V-MUTED'),
+  JSON.stringify(muteCalls))
+
+// 6. 定时禁言（官方真实返回 mode=schedule + recurring_rules）：时段内延后、时段外正常立即验证
+const pad = (n) => String(n).padStart(2, '0')
+const clock = (ms) => `${pad(new Date(ms).getHours())}:${pad(new Date(ms).getMinutes())}`
+muteRule = {
+  mode: 'schedule', schedule_rules: [],
+  recurring_rules: [{ weekdays: [1, 2, 3, 4, 5, 6, 7], start_time: clock(Date.now() - 5 * 60_000), end_time: clock(Date.now() + 5 * 60_000), enabled: true }],
+}
+sentTexts.length = 0
+emitMemberAdd('V-SCHEDULE-IN', '定时时段内')
+await later(300)
+check('定时禁言命中时段：延后验证', sentTexts.some((text) => text.includes('检测到禁言'))
+  && !sentTexts.some((text) => text.includes('5 位验证码') || text.includes('6 位验证码')),
+  JSON.stringify(sentTexts))
+muteRule = {
+  mode: 'schedule', schedule_rules: [],
+  recurring_rules: [{ weekdays: [1, 2, 3, 4, 5, 6, 7], start_time: clock(Date.now() + 30 * 60_000), end_time: clock(Date.now() + 60 * 60_000), enabled: true }],
+}
+sentTexts.length = 0
+emitMemberAdd('V-SCHEDULE-OUT', '定时时段外')
+await later(300)
+check('定时禁言时段外：正常立即验证', sentTexts.some((text) => text.includes('6 位验证码') && text.includes('V-SCHEDULE-OUT')),
+  JSON.stringify(sentTexts))
+muteRule = {
+  mode: 'schedule', schedule_rules: [],
+  recurring_rules: [{ weekdays: [1, 2, 3, 4, 5, 6, 7], start_time: '00:00', end_time: '23:59', enabled: false }],
+  task: 'disabled-rule', task_disabled: true,
+}
+// 规则全部禁用时：mode=schedule 但没有任何生效规则 → 按未禁言
+muteRule.recurring_rules[0].enabled = false
+sentTexts.length = 0
+emitMemberAdd('V-SCHEDULE-OFF', '规则禁用')
+await later(300)
+check('定时规则全部禁用：不算禁言', muteQueries > 0 && sentTexts.some((text) => text.includes('6 位验证码') && text.includes('V-SCHEDULE-OFF'))
+  && !sentTexts.some((text) => text.includes('检测到禁言')), JSON.stringify(sentTexts))
+muteRule = null
 
 await later(600)
 console.log(failures === 0 ? '\n全部通过' : `\n${failures} 项失败`)
