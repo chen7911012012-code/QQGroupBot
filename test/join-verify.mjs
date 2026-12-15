@@ -287,6 +287,28 @@ check('定时规则全部禁用：不算禁言', muteQueries > 0 && sentTexts.so
   && !sentTexts.some((text) => text.includes('检测到禁言')), JSON.stringify(sentTexts))
 muteRule = null
 
+// 7. 机器人被移出群：后台不再显示该群，但登记记录保留
+socket.dispatchEvent(new MessageEvent('message', {
+  data: JSON.stringify({ op: 0, s: ++seq, t: 'GROUP_DEL_ROBOT', d: { group_openid: 'GROUP-V' } }),
+}))
+await later(300)
+const hiddenState = await getState()
+check('机器人被移出群：后台群列表不再显示该群',
+  !(hiddenState.accounts.find((a) => a.id === 'bot1')?.groups || []).some((g) => g.groupOpenid === 'GROUP-V'),
+  JSON.stringify((hiddenState.accounts || []).map((a) => (a.groups || []).map((g) => g.groupOpenid))))
+const hiddenRaw = readState()
+check('机器人被移出群：state 保留登记（分群链接不丢）',
+  hiddenRaw.groups.some((g) => g.groupOpenid === 'GROUP-V' && g.notMember === true),
+  JSON.stringify(hiddenRaw.groups.map((g) => ({ id: g.groupOpenid, notMember: g.notMember }))))
+socket.dispatchEvent(new MessageEvent('message', {
+  data: JSON.stringify({ op: 0, s: ++seq, t: 'GROUP_ADD_ROBOT', d: { group_openid: 'GROUP-V', group_name: '验证群' } }),
+}))
+await later(300)
+const shownState = await getState()
+check('重新进群：后台恢复显示该群',
+  (shownState.accounts.find((a) => a.id === 'bot1')?.groups || []).some((g) => g.groupOpenid === 'GROUP-V'),
+  JSON.stringify((shownState.accounts || []).map((a) => (a.groups || []).map((g) => g.groupOpenid))))
+
 await later(600)
 console.log(failures === 0 ? '\n全部通过' : `\n${failures} 项失败`)
 try { rmSync(home, { recursive: true, force: true }) } catch { /* ignore */ }
