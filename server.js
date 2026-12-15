@@ -154,6 +154,11 @@ function registerOneBotGroups(groups, requestedAccountId = '') {
     group.avatarUrl = String(raw?.avatar_url ?? group.avatarUrl ?? '')
     group.syncedAt = new Date().toISOString()
     group.syncError = ''
+    // OneBot 群列表里能看到 = 机器人还在这个群，恢复后台显示
+    if (group.notMember === true) {
+      delete group.notMember
+      delete group.leftAt
+    }
     setGroupIdMapping(accountId, group.groupOpenid, groupId)
   }
   onebotGroupsCache = groups
@@ -218,6 +223,7 @@ function createBots() {
     bot.addEventListener('groupAdded', (event) => {
       const { accountId, groupOpenid, groupName } = event.detail
       if (groupOpenid.length === 0) return
+      markGroupMember(accountId, groupOpenid)
       const existing = state.groups.find((item) => item.accountId === accountId && item.groupOpenid === groupOpenid)
       if (existing === null) {
         state.groups.push({
@@ -241,12 +247,8 @@ function createBots() {
     bot.addEventListener('groupRemoved', (event) => {
       const { accountId, groupOpenid } = event.detail
       if (groupOpenid.length === 0) return
-      const key = `${accountId}:${groupOpenid}`
-      if (state.joinBanners[key] === true) {
-        delete state.joinBanners[key]
-        persist()
-        logger.info(`[${profile.name}] 机器人被移出群 ${groupOpenid}，已重置开功能提示记录（再次进群会重发）`)
-      }
+      // 机器人被移出群：后台不再显示这个群，但登记记录与分群网页链接保留
+      markGroupNotMember(accountId, groupOpenid, '收到被移出群事件')
     })
     attachBotListeners(bot)
     bots.set(profile.id, bot)
@@ -284,6 +286,10 @@ setInterval(() => {
     void onebot.syncGroups().catch((error) => logger.warn(`群列表同步失败：${error.message}`))
   }
 }, Math.max(60, Number(getConfig().onebot?.groupSyncIntervalSec) || 300) * 1000).unref?.()
+// 官方群成员状态巡检：机器人被踢/退出的群后台不再显示（分群链接保留），重新进群恢复显示
+setInterval(() => {
+  void sweepGroupMembership().catch((error) => logger.warn(`群成员状态巡检失败：${error instanceof Error ? error.message : String(error)}`))
+}, Math.max(10, Number(getConfig().onebot?.groupSyncIntervalSec) || 300) * 1000).unref?.()
 
 // ── QA 关键词匹配（本地，无外部 LLM） ──────────────────────────────────────
 function normalizeText(text) {
@@ -2059,10 +2065,16 @@ onebot.onNotice = (payload) => {
         target = findGroupByGroupId(configuredAccountId(), String(payload.group_id ?? '')) ?? undefined
       }
       if (target !== undefined) {
+        markGroupMember(target.accountId, target.groupOpenid)
         void sendJoinBanner(target.accountId, target.groupOpenid, target.name).catch(() => {})
       }
       return
     }
+  }
+  if (payload.notice_type === 'group_decrease' && String(payload.user_id ?? '') === String(onebot.status.selfId ?? '')) {
+    // OneBot 检测到机器人自己退群/被踢：后台隐藏（链接保留）
+    if (group !== undefined) markGroupNotMember(group.accountId, group.groupOpenid, 'OneBot 检测到被移出群')
+    return
   }
   if (group === undefined) return
   if (payload.notice_type === 'group_increase') {
@@ -2764,7 +2776,8 @@ function snapshot() {
     config: publicConfig(),
     accounts: config.accounts.map((profile) => {
       const bot = bots.get(profile.id)
-      const groups = state.groups.filter((item) => item.accountId === profile.id)
+      // 后台不显示机器人已不在的群（notMember）；登记记录与分群链接保留
+      const groups = state.groups.filter((item) => item.accountId === profile.id && item.notMember !== true)
       return {
         ...(bot === null ? { id: profile.id, name: profile.name, status: { state: 'stopped' } } : bot.snapshot()),
         enabled: profile.enabled === true,
@@ -2881,6 +2894,68 @@ function snapshot() {
 
 function findGroup(stateRef, accountId, groupOpenid) {
   return stateRef.groups.find((item) => item.accountId === accountId && item.groupOpenid === groupOpenid) ?? null
+}
+
+/** 机器人已不在的群：标记后后台不显示，登记记录和分群网页链接保留。 */
+function markGroupNotMember(accountId, groupOpenid, reason = '') {
+  const group = findGroup(state, accountId, groupOpenid)
+  if (group === null) return false
+  if (group.notMember === true) return false
+  group.notMember = true
+  group.leftAt = new Date().toISOString()
+  const key = `${accountId}:${groupOpenid}`
+  if (state.joinBanners[key] === true) delete state.joinBanners[key]
+  logger.info(`[${accountId}] 机器人已不在群 ${group.name || groupOpenid}${reason ? `（${reason}）` : ''}，后台不再显示（链接保留）`)
+  persistNow()
+  broadcast()
+  return true
+}
+
+/** 机器人重新出现在群里：恢复显示。 */
+function markGroupMember(accountId, groupOpenid) {
+  const group = findGroup(state, accountId, groupOpenid)
+  if (group === null) return false
+  if (group.notMember !== true) return false
+  delete group.notMember
+  delete group.leftAt
+  persistNow()
+  broadcast()
+  return true
+}
+
+/** 官方 bot_state 查机器人是否还在群：200=在，11293=非群成员，11255=群已注销；其他错误不下结论。 */
+async function checkBotInGroup(accountId, groupOpenid) {
+  const bot = bots.get(accountId) ?? null
+  if (bot === null || bot.configured !== true) return null
+  try {
+    await bot.api('GET', `/v2/groups/${encodeURIComponent(groupOpenid)}/bot_state`)
+    return true
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    if (/11293|非群成员|11255|已注销|不存在/.test(message)) return false
+    return null
+  }
+}
+
+let membershipSweepBusy = false
+/** 逐个官方群查 bot_state：不在的群标 notMember；重新进群的恢复显示。 */
+async function sweepGroupMembership() {
+  if (membershipSweepBusy) return { checked: 0, hidden: 0, restored: 0 }
+  membershipSweepBusy = true
+  const stats = { checked: 0, hidden: 0, restored: 0 }
+  try {
+    for (const group of state.groups.filter((item) => !String(item.groupOpenid).startsWith('onebot:'))) {
+      const inGroup = await checkBotInGroup(group.accountId, group.groupOpenid)
+      stats.checked += 1
+      if (inGroup === false && markGroupNotMember(group.accountId, group.groupOpenid, 'bot_state 检查')) stats.hidden += 1
+      else if (inGroup === true && group.notMember === true) {
+        if (markGroupMember(group.accountId, group.groupOpenid)) stats.restored += 1
+      }
+    }
+  } finally {
+    membershipSweepBusy = false
+  }
+  return stats
 }
 
 const server = createServer(async (req, res) => {
