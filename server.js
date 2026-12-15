@@ -9,6 +9,8 @@
  */
 
 import { createServer } from 'node:http'
+import { createHash } from 'node:crypto'
+import { gzipSync } from 'node:zlib'
 import { readFileSync, appendFileSync, existsSync, readdirSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { connect as netConnect } from 'node:net'
@@ -681,6 +683,12 @@ const verifications = new Map()   // id → { code, at, members:Set, groupOpenid
 const VERIFY_TTL_MS = Math.max(1, Number(process.env.QQSTARBOT_VERIFY_TTL_MS) || 2 * 60_000)
 const VERIFY_MAX_FAIL = 2
 
+/** 验证时长：默认 2 分钟；禁言结束后第一次发言触发的验证是 5 分钟（可用 env 在测试里缩短）。 */
+function verifyTtlFor(minutes) {
+  if (Number(process.env.QQSTARBOT_VERIFY_TTL_MS) > 0) return VERIFY_TTL_MS
+  return Math.max(1, Number(minutes) || 2) * 60_000
+}
+
 function startVerification(accountId, groupOpenid, memberOpenid, memberName, rule = {}) {
   const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
   const code = createCode(6)
@@ -696,12 +704,19 @@ function startVerification(accountId, groupOpenid, memberOpenid, memberName, rul
     sent: false,
     failAction: rule.failAction === 'mute' ? 'mute' : 'kick',
     muteMinutes: Number(rule.muteMinutes) || 60,
+    minutes: Math.max(1, Number(rule.minutes) || 2),
   }
   verifications.set(id, entry)
-  // 过期处理：2 分钟内没完成验证 → 按设置禁言/踢出（不是只把记录删掉）
+  // 群里正在全员禁言 / 定时禁言时段中：先不验证、不建倒计时，
+  // 禁言结束本人发第一条消息时再开始（否则他发不了验证码，倒计时却会把他罚掉）。
+  if (rule.deferred === true) {
+    entry.deferred = true
+    return entry
+  }
+  // 过期处理：N 分钟内没完成验证 → 按设置禁言/踢出（不是只把记录删掉）
   entry.timer = setTimeout(() => {
     void expireVerification(entry)
-  }, VERIFY_TTL_MS)
+  }, verifyTtlFor(entry.minutes))
   entry.timer.unref?.()
   return entry
 }
@@ -2547,14 +2562,48 @@ function broadcast() {
 
 // ── HTTP ──────────────────────────────────────────────────────────────────
 function json(res, status, body) {
-  const text = JSON.stringify(body)
-  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-  res.end(text)
+  const raw = Buffer.from(JSON.stringify(body), 'utf8')
+  const accept = String(res.req?.headers['accept-encoding'] ?? '')
+  const compressed = raw.length > 1024 && /\bgzip\b/.test(accept)
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    ...(compressed ? { 'content-encoding': 'gzip', vary: 'Accept-Encoding' } : {}),
+  })
+  res.end(compressed ? gzipSync(raw, { level: 6 }) : raw)
 }
 
+// 页面 HTML（主面板 9 万字符、分群页 4 万字符）内容固定，按内容缓存压缩结果和 ETag，
+// 避免每次打开都现算 sha1 + gzip。no-cache + ETag：升级后内容变了立刻生效。
+const htmlCache = new Map()
 function html(res, status, body) {
-  res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
-  res.end(body)
+  let cached = htmlCache.get(body)
+  if (cached === undefined) {
+    const raw = Buffer.from(body, 'utf8')
+    cached = {
+      raw,
+      etag: `"${createHash('sha1').update(raw).digest('hex')}"`,
+      gzip: gzipSync(raw, { level: 6 }),
+    }
+    if (htmlCache.size >= 8) htmlCache.clear()
+    htmlCache.set(body, cached)
+  }
+  const req = res.req
+  if (req && req.headers['if-none-match'] === cached.etag) {
+    res.writeHead(304, { etag: cached.etag, 'cache-control': 'no-cache' })
+    res.end()
+    return
+  }
+  const accept = String(req?.headers['accept-encoding'] ?? '')
+  const compressed = /\bgzip\b/.test(accept)
+  res.writeHead(status, {
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'no-cache',
+    etag: cached.etag,
+    vary: 'Accept-Encoding',
+    ...(compressed ? { 'content-encoding': 'gzip' } : {}),
+  })
+  res.end(compressed ? cached.gzip : cached.raw)
 }
 
 async function readBody(req, limit = 256 * 1024) {
