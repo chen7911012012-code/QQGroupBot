@@ -712,8 +712,7 @@ function startVerification(accountId, groupOpenid, memberOpenid, memberName, rul
   if (rule.deferred === true) {
     entry.deferred = true
     return entry
-  }
-  // 过期处理：N 分钟内没完成验证 → 按设置禁言/踢出（不是只把记录删掉）
+  }  // 过期处理：N 分钟内没完成验证 → 按设置禁言/踢出（不是只把记录删掉）
   entry.timer = setTimeout(() => {
     void expireVerification(entry)
   }, verifyTtlFor(entry.minutes))
@@ -729,6 +728,7 @@ function startVerification(accountId, groupOpenid, memberOpenid, memberName, rul
  */
 async function expireVerification(entry) {
   if (!verifications.has(entry.id)) return
+  if (entry.deferred === true) return
   verifications.delete(entry.id)
   if (entry.timer !== undefined) clearTimeout(entry.timer)
   const name = entry.memberName || entry.memberOpenid
@@ -804,18 +804,36 @@ function verifyImageUrl(id) {
  * 处理入群验证：新成员进群 → 发验证码。
  * 返回 true 表示这条入群事件已被验证流程接管（不再走欢迎流程）。
  */
-async function handleJoinVerify({ accountId, bot, groupOpenid, memberOpenid, memberName }) {
+async function handleJoinVerify({ accountId, bot, groupOpenid, memberOpenid, memberName, minutes = 2, skipMuteCheck = false }) {
   if (!isFeatureOn(accountId, groupOpenid, 'joinVerify')) return false
   const rule = state.joinVerifyRules?.[groupKey(accountId, groupOpenid)] ?? {}
   const failAction = rule.failAction === 'mute' ? 'mute' : 'kick'
   const muteMinutes = Number(rule.muteMinutes) || 60
-  const entry = startVerification(accountId, groupOpenid, memberOpenid, memberName, { failAction, muteMinutes })
+  // 群里正在全员禁言 / 处于定时禁言时段：新成员发不了验证码，
+  // 这时不验证、不建倒计时，等禁言结束本人发第一条消息再开始（和 DSH 插件一致）。
+  if (skipMuteCheck !== true && await isGroupAllMuted(accountId, groupOpenid, bot)) {
+    const entry = startVerification(accountId, groupOpenid, memberOpenid, memberName, {
+      failAction, muteMinutes, deferred: true,
+    })
+    entry.failAction = failAction
+    entry.muteMinutes = muteMinutes
+    await safeSend(bot, groupOpenid, '检测到禁言，禁言结束后发送任意消息再进行验证。', 'join-verify')
+    logEntry({
+      accountId, accountName: bot.name, groupOpenid, memberOpenid,
+      text: `检测到禁言，${memberName || memberOpenid} 的入群验证已延后（禁言结束后首次发言触发）`, level: 'info', kind: 'join-verify',
+    })
+    persist()
+    broadcast()
+    // 欢迎语照常发（返回 false 让 handleMemberAdd 继续走欢迎流程）
+    return false
+  }
+  const entry = startVerification(accountId, groupOpenid, memberOpenid, memberName, { failAction, muteMinutes, minutes })
   entry.failAction = failAction
   entry.muteMinutes = muteMinutes
   const url = verifyImageUrl(entry.id)
   const text = [
     `欢迎 ${memberName || '新成员'} 进群！`,
-    `请在 2 分钟内 @我 回复图片里的 6 位验证码（答错 2 次会被${failAction === 'mute' ? `禁言 ${muteMinutes} 分钟` : '移出'}）。`,
+    `请在 ${minutes} 分钟内 @我 回复图片里的 6 位验证码（答错 2 次会被${failAction === 'mute' ? `禁言 ${muteMinutes} 分钟` : '移出'}）。`,
   ].join('\n')
   try {
     const adapter = botForGroup(accountId, groupOpenid) ?? bot
@@ -824,15 +842,79 @@ async function handleJoinVerify({ accountId, bot, groupOpenid, memberOpenid, mem
   } catch (error) {
     logger.warn(`发验证码失败：${error instanceof Error ? error.message : String(error)}`)
     verifications.delete(entry.id)
+    if (entry.timer !== undefined) clearTimeout(entry.timer)
     return false
   }
   logEntry({
     accountId, accountName: bot.name, groupOpenid, memberOpenid,
-    text: `已向 ${memberName || memberOpenid} 发验证码（2 分钟内有效）`, level: 'info', kind: 'join-verify',
+    text: `已向 ${memberName || memberOpenid} 发验证码（${minutes} 分钟内有效）`, level: 'info', kind: 'join-verify',
   })
   persist()
   broadcast()
   return true
+}
+
+/** 群禁言规则当前是否生效（官方文档：mode=none 未开启，always 始终禁言，schedule 按规则命中）。 */
+function isMuteRuleActive(rule) {
+  const mode = String(rule?.mode ?? 'none')
+  if (mode.length === 0 || mode === 'none') return false
+  if (mode === 'always' || mode === 'all') return true
+  const now = new Date()
+  const nowMinute = now.getHours() * 60 + now.getMinutes()
+  const parseClock = (value) => {
+    const match = /^(\d{1,2}):(\d{2})$/.exec(String(value ?? ''))
+    return match ? Number(match[1]) * 60 + Number(match[2]) : null
+  }
+  const inClockRange = (start, end) => {
+    if (start === null || end === null) return false
+    if (start <= end) return nowMinute >= start && nowMinute < end
+    return nowMinute >= start || nowMinute < end
+  }
+  const weekday = now.getDay() === 0 ? 7 : now.getDay()
+  const recurring = Array.isArray(rule?.recurring_rules) ? rule.recurring_rules : []
+  const schedules = Array.isArray(rule?.schedule_rules) ? rule.schedule_rules : []
+  if (recurring.length === 0 && schedules.length === 0) return false
+  const recurringActive = recurring.some((item) => {
+    if (item.enabled === false) return false
+    const days = Array.isArray(item.weekdays) ? item.weekdays.map(Number) : []
+    if (days.length > 0 && !days.includes(weekday)) return false
+    return inClockRange(parseClock(item.start_time), parseClock(item.end_time))
+  })
+  if (recurringActive) return true
+  return schedules.some((item) => {
+    if (item.enabled === false) return false
+    const start = Date.parse(String(item.start_time ?? item.start_at ?? ''))
+    const end = Date.parse(String(item.end_time ?? item.end_at ?? ''))
+    if (!Number.isFinite(start) || !Number.isFinite(end)) return false
+    return Date.now() >= start && Date.now() < end
+  })
+}
+
+/**
+ * 群当前是否全员禁言：
+ *   1) 官方群用 GET /v2/groups/{openid}/restrict_chat_setting 的 global_rule（含定时/周期规则）
+ *   2) OneBot 群或官方接口查不到时，用 OneBot get_group_info 的 shut_up_all_timestamp（全员禁言截止秒）
+ */
+async function isGroupAllMuted(accountId, groupOpenid, bot) {
+  const adapter = botForGroup(accountId, groupOpenid) ?? bot
+  if (adapter && adapter.isOneBotOnly !== true) {
+    try {
+      const data = await adapter.api('GET', `/v2/groups/${encodeURIComponent(groupOpenid)}/restrict_chat_setting`)
+      return isMuteRuleActive(data?.global_rule)
+    } catch {
+      // 官方接口没有权限/失败：继续用 OneBot 查
+    }
+  }
+  const groupId = resolveNapcatGroupId(groupOpenid)
+  if (groupId.length > 0 && onebot.status.channelConnected === true) {
+    try {
+      const info = await onebot.call('get_group_info', { group_id: Number(groupId) }, 8_000)
+      return (Number(info?.shut_up_all_timestamp) || 0) > Math.floor(Date.now() / 1000)
+    } catch {
+      // 查不到按未禁言处理
+    }
+  }
+  return false
 }
 
 /** 检查群消息是不是在回复验证码。返回 true 表示已处理。 */
@@ -842,11 +924,26 @@ async function tryVerifyCode({ accountId, bot, groupOpenid, data, text }) {
   const entry = [...verifications.values()].find((item) => item.accountId === accountId
     && item.groupOpenid === groupOpenid && item.memberOpenid === memberOpenid)
   if (entry === undefined) return false
+  const name = entry.memberName || memberOpenid
+  // 禁言期间入群、被延后验证的成员：禁言结束后发第一条消息 → 撤回它并 @ 对方发验证码（5 分钟）
+  if (entry.deferred === true) {
+    if (await isGroupAllMuted(accountId, groupOpenid, bot)) {
+      await safeSend(bot, groupOpenid, '当前群仍在禁言中，禁言结束后再发送消息进行验证。', 'join-verify')
+      return true
+    }
+    // 撤回他刚发的这条消息，再开始 5 分钟验证
+    await recallMessage({ bot, accountId, groupOpenid, messageId: String(data?.id ?? ''), via: '', text, memberOpenid }).catch(() => {})
+    verifications.delete(entry.id)
+    await handleJoinVerify({
+      accountId, bot, groupOpenid, memberOpenid, memberName: name, minutes: 5, skipMuteCheck: true,
+    })
+    return true
+  }
   const answer = String(text ?? '').replace(/\D/g, '')
   if (answer.length === 0) return false
-  const name = entry.memberName || memberOpenid
   if (answer === entry.code) {
     verifications.delete(entry.id)
+    if (entry.timer !== undefined) clearTimeout(entry.timer)
     await safeSend(bot, groupOpenid, `验证通过，欢迎加入！`, 'join-verify')
     logEntry({
       accountId, accountName: bot.name, groupOpenid, memberOpenid,
@@ -2254,7 +2351,8 @@ async function handleGroupMessage({ accountId, data }) {
   }
 
   // ── 入群验证码：先看这条消息是不是在回复验证码 ────────────────────────
-  if (text.length > 0 && !moderated) {
+  // 禁言期间入群被延后验证的人，禁言结束后发任意消息（哪怕没文字）都要触发验证
+  if (!moderated) {
     const verified = await tryVerifyCode({ accountId, bot, groupOpenid, data, text })
     if (verified) return
   }
