@@ -37,6 +37,29 @@ const VERSION = (() => {
 })()
 /** 签到精选池：人挑过的图，签到优先从这里抽（跟 DSH 插件共用同一批图）。 */
 const CHECKIN_POOL_DIR = join(APP_DIR, 'assets', 'checkin-pool')
+/**
+ * 签到图片类型（跟 DSH 插件保持一致）：二次元 / 风景 / 猫猫 / 美食 / 插画，
+ * 每次签到按权重随机抽一个类型，同一个人避开上次用过的类型。
+ */
+const CHECKIN_CATEGORIES = [
+  { id: 'anime', name: '二次元', emoji: '🎴', weight: 40 },
+  { id: 'scenery', name: '风景', emoji: '🌿', weight: 15 },
+  { id: 'cat', name: '猫猫', emoji: '🐱', weight: 15 },
+  { id: 'food', name: '美食', emoji: '🍰', weight: 15 },
+  { id: 'illustration', name: '插画', emoji: '🎨', weight: 15 },
+]
+const CHECKIN_CATEGORY_BY_ID = new Map(CHECKIN_CATEGORIES.map((category) => [category.id, category]))
+function resolveCheckinCategory(avoid = '') {
+  const list = CHECKIN_CATEGORIES.filter((category) => category.id !== String(avoid ?? ''))
+  const pool = list.length > 0 ? list : CHECKIN_CATEGORIES
+  const total = pool.reduce((sum, category) => sum + category.weight, 0)
+  let roll = Math.random() * total
+  for (const category of pool) {
+    roll -= category.weight
+    if (roll <= 0) return category
+  }
+  return pool[0]
+}
 
 const logger = {
   info: (msg) => console.log(`${new Date().toISOString()} ${msg}`),
@@ -1598,10 +1621,14 @@ function loadCheckinPool() {
         const file = String(entry?.file ?? '').trim()
         if (!file || file.includes('..') || /[/\\]/.test(file)) return null
         if (!existsSync(join(CHECKIN_POOL_DIR, file))) return null
+        const category = CHECKIN_CATEGORY_BY_ID.get(String(entry?.category ?? '').trim()) ?? CHECKIN_CATEGORY_BY_ID.get('anime')
         return {
           file,
           character: String(entry?.character ?? ''),
           work: String(entry?.work ?? ''),
+          category: category.id,
+          categoryName: category.name,
+          categoryEmoji: category.emoji,
           width: Number(entry?.width) || 0,
           height: Number(entry?.height) || 0,
         }
@@ -1612,12 +1639,14 @@ function loadCheckinPool() {
   }
 }
 
-/** 取一张没用过的精选池图；池子全用过就允许复用（池子小的时候不能让签到没图）。 */
-function pickCheckinFromPool(usedFiles) {
+/** 取一张没用过的精选池图（按图片类型过滤）；这个类型没有图就返回 null。 */
+function pickCheckinFromPool(usedFiles, categoryId = 'anime') {
   const pool = loadCheckinPool()
   if (pool.length === 0) return null
-  const fresh = pool.filter((item) => !usedFiles.has(item.file))
-  const list = fresh.length > 0 ? fresh : pool
+  const scoped = pool.filter((item) => (item.category ?? 'anime') === categoryId)
+  if (scoped.length === 0) return null
+  const fresh = scoped.filter((item) => !usedFiles.has(item.file))
+  const list = fresh.length > 0 ? fresh : scoped
   const picked = list[Math.floor(Math.random() * list.length)]
   const base = publicPanelBase().replace(/\/+$/, '')
   return {
@@ -1626,14 +1655,23 @@ function pickCheckinFromPool(usedFiles) {
     height: picked.height || 900,
     character: picked.character,
     work: picked.work,
+    category: picked.category,
+    categoryName: picked.categoryName,
+    categoryEmoji: picked.categoryEmoji,
     poolFile: picked.file,
   }
 }
 
-/** 取一张签到配图（精选池优先，池子空了退回公开图源，再失败就只发文字）。 */
-async function fetchCheckinImage(usedFiles = new Set()) {
-  const fromPool = pickCheckinFromPool(usedFiles)
+/** 取一张签到配图（按类型抽精选池，池子空了退回公开图源，再失败就只发文字）。 */
+async function fetchCheckinImage(usedFiles = new Set(), avoidCategory = '') {
+  const category = resolveCheckinCategory(avoidCategory)
+  const fromPool = pickCheckinFromPool(usedFiles, category.id)
   if (fromPool !== null) return fromPool
+  // 这个类型还没有池图 → 先用二次元的图兜底，别让签到没图
+  if (category.id !== 'anime') {
+    const anime = pickCheckinFromPool(usedFiles, 'anime')
+    if (anime !== null) return anime
+  }
   const sources = [
     { url: 'https://api.waifu.pics/single/waifu', pick: (d) => d?.url },
     { url: 'https://api.waifu.im/search?included_tags=waifu', pick: (d) => d?.images?.[0]?.url },
@@ -1644,7 +1682,7 @@ async function fetchCheckinImage(usedFiles = new Set()) {
       if (!response.ok) continue
       const data = await response.json()
       const url = String(source.pick(data) ?? '').trim()
-      if (/^https?:\/\//i.test(url)) return { url, width: 640, height: 900 }
+      if (/^https?:\/\//i.test(url)) return { url, width: 640, height: 900, category: 'anime', categoryName: '二次元', categoryEmoji: '🎴' }
     } catch {
       // 换下一个图源
     }
@@ -1701,15 +1739,18 @@ async function tryCheckIn({ accountId, bot, groupOpenid, data, text, passive = {
   record.memberOpenid = memberOpenid
   record.accountId = accountId
 
-  // 换一张没用过的图（精选池优先）；拿不到就只发文字
-  const picture = await fetchCheckinImage(usedCheckinPoolFiles())
+  // 换一张没用过的图（类型随机轮换，避开上次用过的类型）；拿不到就只发文字
+  const picture = await fetchCheckinImage(usedCheckinPoolFiles(), String(record.category ?? ''))
   record.imageUrl = picture?.url ?? ''
   record.poolFile = String(picture?.poolFile ?? '')
+  record.category = String(picture?.category ?? '')
+  record.categoryName = String(picture?.categoryName ?? '')
+  record.categoryEmoji = String(picture?.categoryEmoji ?? '')
 
   const bodyLines = [
     `✅ 签到成功，今日 +${gain} 积分`,
     `累计 ${record.points} 积分 · 第 ${record.days} 天`,
-    picture?.character ? `这次配的是：${picture.character}` : '',
+    picture?.character ? `这次配的是：${picture.character}` : picture?.categoryName ? `${picture.categoryEmoji || '🖼'} 今日${picture.categoryName}` : '',
     `今日祝语：${checkinBlessing(dayKey)}`,
   ].filter(Boolean)
 
