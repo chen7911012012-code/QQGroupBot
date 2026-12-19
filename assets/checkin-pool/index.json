@@ -1,107 +1,283 @@
-﻿[
-    {
-        "file":  "02-胡桃.jpg",
-        "character":  "胡桃",
-        "work":  "原神",
-        "width":  1000,
-        "height":  1415
-    },
-    {
-        "file":  "05-砂狼白子.png",
-        "character":  "砂狼白子",
-        "work":  "蔚蓝档案",
-        "width":  1225,
-        "height":  1785
-    },
-    {
-        "file":  "11-莫娜.jpg",
-        "character":  "莫娜",
-        "work":  "原神",
-        "width":  2100,
-        "height":  3238
-    },
-    {
-        "file":  "15-胡桃.png",
-        "character":  "胡桃",
-        "work":  "原神",
-        "width":  1367,
-        "height":  2430
-    },
-    {
-        "file":  "17-神里绫华.jpg",
-        "character":  "神里绫华",
-        "work":  "原神",
-        "width":  2064,
-        "height":  3300
-    },
-    {
-        "file":  "23-早濑优香.png",
-        "character":  "早濑优香",
-        "work":  "蔚蓝档案",
-        "width":  878,
-        "height":  2054
-    },
-    {
-        "file":  "27-通用-半身站姿.jpg",
-        "character":  "梦子",
-        "work":  "东方Project",
-        "width":  1725,
-        "height":  2048
-    },
-    {
-        "file":  "28-初音未来.jpg",
-        "character":  "初音未来",
-        "work":  "VOCALOID",
-        "width":  2237,
-        "height":  2929
-    },
-    {
-        "file":  "31-早濑优香.png",
-        "character":  "早濑优香",
-        "work":  "蔚蓝档案",
-        "width":  2133,
-        "height":  5031
-    },
-    {
-        "file":  "32-空崎日奈.jpg",
-        "character":  "空崎日奈",
-        "work":  "蔚蓝档案",
-        "width":  1928,
-        "height":  2726
-    },
-    {
-        "file":  "33-小鸟游星野.jpg",
-        "character":  "小鸟游星野",
-        "work":  "蔚蓝档案",
-        "width":  1592,
-        "height":  4096
-    },
-    {
-        "file":  "34-小鸟游星野.png",
-        "character":  "小鸟游星野",
-        "work":  "蔚蓝档案",
-        "width":  1161,
-        "height":  2077
-    },
-    {
-        "file":  "35-初音未来.jpg",
-        "character":  "初音未来",
-        "work":  "VOCALOID",
-        "width":  2796,
-        "height":  3955
-    },
-    {
-        "file":  "38-企业.jpg",
-        "character":  "企业",
-        "work":  "碧蓝航线",
-        "width":  1409,
-        "height":  1978
-    },
-    {
-        "file":  "42-阿米娅.jpg",
-        "character":  "阿米娅",
-        "work":  "明日方舟",
-        "width":  1000,
-        "height":  1305
-    }
+[
+  {
+    "file": "02-胡桃.jpg",
+    "character": "胡桃",
+    "work": "原神",
+    "width": 1000,
+    "height": 1415
+  },
+  {
+    "file": "05-砂狼白子.png",
+    "character": "砂狼白子",
+    "work": "蔚蓝档案",
+    "width": 1225,
+    "height": 1785
+  },
+  {
+    "file": "11-莫娜.jpg",
+    "character": "莫娜",
+    "work": "原神",
+    "width": 2100,
+    "height": 3238
+  },
+  {
+    "file": "15-胡桃.png",
+    "character": "胡桃",
+    "work": "原神",
+    "width": 1367,
+    "height": 2430
+  },
+  {
+    "file": "17-神里绫华.jpg",
+    "character": "神里绫华",
+    "work": "原神",
+    "width": 2064,
+    "height": 3300
+  },
+  {
+    "file": "23-早濑优香.png",
+    "character": "早濑优香",
+    "work": "蔚蓝档案",
+    "width": 878,
+    "height": 2054
+  },
+  {
+    "file": "27-通用-半身站姿.jpg",
+    "character": "梦子",
+    "work": "东方Project",
+    "width": 1725,
+    "height": 2048
+  },
+  {
+    "file": "28-初音未来.jpg",
+    "character": "初音未来",
+    "work": "VOCALOID",
+    "width": 2237,
+    "height": 2929
+  },
+  {
+    "file": "31-早濑优香.png",
+    "character": "早濑优香",
+    "work": "蔚蓝档案",
+    "width": 2133,
+    "height": 5031
+  },
+  {
+    "file": "32-空崎日奈.jpg",
+    "character": "空崎日奈",
+    "work": "蔚蓝档案",
+    "width": 1928,
+    "height": 2726
+  },
+  {
+    "file": "33-小鸟游星野.jpg",
+    "character": "小鸟游星野",
+    "work": "蔚蓝档案",
+    "width": 1592,
+    "height": 4096
+  },
+  {
+    "file": "34-小鸟游星野.png",
+    "character": "小鸟游星野",
+    "work": "蔚蓝档案",
+    "width": 1161,
+    "height": 2077
+  },
+  {
+    "file": "35-初音未来.jpg",
+    "character": "初音未来",
+    "work": "VOCALOID",
+    "width": 2796,
+    "height": 3955
+  },
+  {
+    "file": "38-企业.jpg",
+    "character": "企业",
+    "work": "碧蓝航线",
+    "width": 1409,
+    "height": 1978
+  },
+  {
+    "file": "42-阿米娅.jpg",
+    "character": "阿米娅",
+    "work": "明日方舟",
+    "width": 1000,
+    "height": 1305
+  },
+  {
+    "file": "51-风景-秋日公路.jpg",
+    "category": "scenery",
+    "character": "",
+    "work": "",
+    "width": 1206,
+    "height": 2144
+  },
+  {
+    "file": "52-风景-瀑布.jpg",
+    "category": "scenery",
+    "character": "",
+    "work": "",
+    "width": 1206,
+    "height": 2620
+  },
+  {
+    "file": "53-风景-金色村庄.jpg",
+    "category": "scenery",
+    "character": "",
+    "work": "",
+    "width": 1080,
+    "height": 1920
+  },
+  {
+    "file": "54-风景-月夜湖畔.jpg",
+    "category": "scenery",
+    "character": "",
+    "work": "",
+    "width": 1080,
+    "height": 1920
+  },
+  {
+    "file": "55-风景-山水.jpg",
+    "category": "scenery",
+    "character": "",
+    "work": "",
+    "width": 1080,
+    "height": 1920
+  },
+  {
+    "file": "56-猫猫-橘猫.jpg",
+    "category": "cat",
+    "character": "",
+    "work": "",
+    "width": 1080,
+    "height": 1920
+  },
+  {
+    "file": "57-猫猫-打哈欠.jpg",
+    "category": "cat",
+    "character": "",
+    "work": "",
+    "width": 1080,
+    "height": 2337
+  },
+  {
+    "file": "58-猫猫-小奶猫.jpg",
+    "category": "cat",
+    "character": "",
+    "work": "",
+    "width": 1000,
+    "height": 1500
+  },
+  {
+    "file": "59-猫猫-蝴蝶.jpg",
+    "category": "cat",
+    "character": "",
+    "work": "",
+    "width": 800,
+    "height": 1000
+  },
+  {
+    "file": "60-猫猫-白猫.jpg",
+    "category": "cat",
+    "character": "",
+    "work": "",
+    "width": 1440,
+    "height": 2560
+  },
+  {
+    "file": "61-猫猫-蓝底白猫.jpg",
+    "category": "cat",
+    "character": "",
+    "work": "",
+    "width": 1000,
+    "height": 1500
+  },
+  {
+    "file": "62-美食-面条.jpg",
+    "category": "food",
+    "character": "",
+    "work": "",
+    "width": 1200,
+    "height": 1800
+  },
+  {
+    "file": "63-美食-拉面.jpg",
+    "category": "food",
+    "character": "",
+    "work": "",
+    "width": 1024,
+    "height": 1538
+  },
+  {
+    "file": "64-美食-草莓塔.jpg",
+    "category": "food",
+    "character": "",
+    "work": "",
+    "width": 1275,
+    "height": 1700
+  },
+  {
+    "file": "65-美食-草莓.jpg",
+    "category": "food",
+    "character": "",
+    "work": "",
+    "width": 1080,
+    "height": 1380
+  },
+  {
+    "file": "66-美食-草莓碗.jpg",
+    "category": "food",
+    "character": "",
+    "work": "",
+    "width": 1400,
+    "height": 1808
+  },
+  {
+    "file": "67-美食-蛋糕.jpg",
+    "category": "food",
+    "character": "",
+    "work": "",
+    "width": 928,
+    "height": 1232
+  },
+  {
+    "file": "68-插画-暖窗.jpg",
+    "category": "illustration",
+    "character": "",
+    "work": "",
+    "width": 1365,
+    "height": 2048
+  },
+  {
+    "file": "69-插画-壁炉雪夜.jpg",
+    "category": "illustration",
+    "character": "",
+    "work": "",
+    "width": 1104,
+    "height": 2400
+  },
+  {
+    "file": "70-插画-雪山木屋.jpg",
+    "category": "illustration",
+    "character": "",
+    "work": "",
+    "width": 1183,
+    "height": 2560
+  },
+  {
+    "file": "71-插画-雪夜街道.jpg",
+    "category": "illustration",
+    "character": "",
+    "work": "",
+    "width": 1620,
+    "height": 2880
+  },
+  {
+    "file": "72-插画-秋日长椅.jpg",
+    "category": "illustration",
+    "character": "",
+    "work": "",
+    "width": 832,
+    "height": 1455
+  }
 ]
