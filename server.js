@@ -38,15 +38,26 @@ const VERSION = (() => {
 /** 签到精选池：人挑过的图，签到优先从这里抽（跟 DSH 插件共用同一批图）。 */
 const CHECKIN_POOL_DIR = join(APP_DIR, 'assets', 'checkin-pool')
 /**
- * 签到图片类型（跟 DSH 插件保持一致）：二次元 / 风景 / 猫猫 / 美食 / 插画，
+ * 签到图片类型（跟 DSH 插件保持一致）：二次元 / 风景 / 猫猫 / 美食 / 插画 /
+ * 狗狗 / 星空 / 海边 / 花海 / 城市 / 游戏 / 国风 / 水彩 / 像素 / 萌宠，
  * 每次签到按权重随机抽一个类型，同一个人避开上次用过的类型。
  */
 const CHECKIN_CATEGORIES = [
-  { id: 'anime', name: '二次元', emoji: '🎴', weight: 40 },
-  { id: 'scenery', name: '风景', emoji: '🌿', weight: 15 },
-  { id: 'cat', name: '猫猫', emoji: '🐱', weight: 15 },
-  { id: 'food', name: '美食', emoji: '🍰', weight: 15 },
-  { id: 'illustration', name: '插画', emoji: '🎨', weight: 15 },
+  { id: 'anime', name: '二次元', emoji: '🎴', weight: 25 },
+  { id: 'scenery', name: '风景', emoji: '🌿', weight: 5 },
+  { id: 'cat', name: '猫猫', emoji: '🐱', weight: 5 },
+  { id: 'food', name: '美食', emoji: '🍰', weight: 5 },
+  { id: 'illustration', name: '插画', emoji: '🎨', weight: 5 },
+  { id: 'dog', name: '狗狗', emoji: '🐶', weight: 5 },
+  { id: 'night', name: '星空', emoji: '🌌', weight: 5 },
+  { id: 'ocean', name: '海边', emoji: '🌊', weight: 5 },
+  { id: 'flower', name: '花海', emoji: '🌸', weight: 5 },
+  { id: 'city', name: '城市', emoji: '🌆', weight: 5 },
+  { id: 'game', name: '游戏', emoji: '🎮', weight: 5 },
+  { id: 'guofeng', name: '国风', emoji: '🏮', weight: 5 },
+  { id: 'watercolor', name: '水彩', emoji: '🖌', weight: 5 },
+  { id: 'pixel', name: '像素', emoji: '👾', weight: 5 },
+  { id: 'cute', name: '萌宠', emoji: '🐹', weight: 5 },
 ]
 const CHECKIN_CATEGORY_BY_ID = new Map(CHECKIN_CATEGORIES.map((category) => [category.id, category]))
 function resolveCheckinCategory(avoid = '') {
