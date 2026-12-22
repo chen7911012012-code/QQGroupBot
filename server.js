@@ -11,14 +11,14 @@
 import { createServer } from 'node:http'
 import { createHash } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
-import { readFileSync, appendFileSync, existsSync, readdirSync } from 'node:fs'
+import { readFileSync, appendFileSync, existsSync, readdirSync, mkdirSync, writeFileSync, unlinkSync, statSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { connect as netConnect } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import { dirname, join, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
-  getConfig, loadConfig, readState, saveState, saveConfigPatch, newToken,
+  HOME, getConfig, loadConfig, readState, saveState, saveConfigPatch, newToken,
   groupKey, defaultGroupFeatures, normalizeGroupFeatures, normalizeModeration,
   normalizeQaEntry, GROUP_FEATURE_KEYS,
 } from './lib/config.js'
@@ -45,36 +45,36 @@ const CHECKIN_POOL_DIR = join(APP_DIR, 'assets', 'checkin-pool')
  * 每次签到按权重随机抽一个类型，同一个人避开上次用过的类型。
  */
 const CHECKIN_CATEGORIES = [
-  { id: 'anime', name: '二次元', emoji: '🎴', weight: 20 },
-  { id: 'scenery', name: '风景', emoji: '🌿', weight: 5 },
-  { id: 'cat', name: '猫猫', emoji: '🐱', weight: 5 },
-  { id: 'food', name: '美食', emoji: '🍰', weight: 5 },
-  { id: 'illustration', name: '插画', emoji: '🎨', weight: 5 },
-  { id: 'dog', name: '狗狗', emoji: '🐶', weight: 5 },
-  { id: 'night', name: '星空', emoji: '🌌', weight: 5 },
-  { id: 'ocean', name: '海边', emoji: '🌊', weight: 5 },
-  { id: 'flower', name: '花海', emoji: '🌸', weight: 5 },
-  { id: 'city', name: '城市', emoji: '🌆', weight: 5 },
-  { id: 'game', name: '游戏', emoji: '🎮', weight: 5 },
-  { id: 'guofeng', name: '国风', emoji: '🏮', weight: 5 },
-  { id: 'watercolor', name: '水彩', emoji: '🖌', weight: 5 },
-  { id: 'pixel', name: '像素', emoji: '👾', weight: 5 },
-  { id: 'cute', name: '萌宠', emoji: '🐹', weight: 5 },
-  { id: 'snow', name: '雪景', emoji: '❄️', weight: 5 },
-  { id: 'forest', name: '森林', emoji: '🌲', weight: 5 },
-  { id: 'sunset', name: '日落', emoji: '🌅', weight: 5 },
-  { id: 'rain', name: '雨天', emoji: '🌧', weight: 5 },
-  { id: 'coffee', name: '咖啡', emoji: '☕', weight: 5 },
-  { id: 'dessert', name: '甜品', emoji: '🍮', weight: 5 },
-  { id: 'whale', name: '海洋', emoji: '🐋', weight: 5 },
-  { id: 'bird', name: '飞鸟', emoji: '🐦', weight: 5 },
-  { id: 'butterfly', name: '蝴蝶', emoji: '🦋', weight: 5 },
-  { id: 'mecha', name: '机甲', emoji: '🤖', weight: 5 },
-  { id: 'cyberpunk', name: '赛博', emoji: '🌃', weight: 5 },
-  { id: 'aurora', name: '极光', emoji: '🌠', weight: 5 },
-  { id: 'autumn', name: '秋天', emoji: '🍁', weight: 5 },
-  { id: 'plant', name: '植物', emoji: '🪴', weight: 5 },
-  { id: 'retro', name: '复古', emoji: '📼', weight: 5 },
+  { id: 'anime', name: '二次元', emoji: '🎴', weight: 20, queries: ['二次元 插画 壁纸 竖屏 高清', 'anime girl wallpaper vertical', 'pixiv 二次元 少女 立绘'] },
+  { id: 'scenery', name: '风景', emoji: '🌿', weight: 5, queries: ['风景 壁纸 竖屏 高清 治愈', '自然风景 摄影 竖屏 壁纸'] },
+  { id: 'cat', name: '猫猫', emoji: '🐱', weight: 5, queries: ['可爱猫咪 高清 壁纸 竖屏', 'cat wallpaper portrait hd'] },
+  { id: 'food', name: '美食', emoji: '🍰', weight: 5, queries: ['美食 摄影 高清 竖屏', '甜品 蛋糕 摄影 竖屏 高清'] },
+  { id: 'illustration', name: '插画', emoji: '🎨', weight: 5, queries: ['治愈系插画 壁纸 高清', 'cozy illustration wallpaper'] },
+  { id: 'dog', name: '狗狗', emoji: '🐶', weight: 5, queries: ['可爱狗狗 高清 壁纸 竖屏', 'puppy wallpaper portrait hd'] },
+  { id: 'night', name: '星空', emoji: '🌌', weight: 5, queries: ['星空 银河 夜景 壁纸 竖屏 高清', 'starry night sky wallpaper vertical'] },
+  { id: 'ocean', name: '海边', emoji: '🌊', weight: 5, queries: ['海边 风景 壁纸 竖屏 高清', 'ocean beach wallpaper vertical hd'] },
+  { id: 'flower', name: '花海', emoji: '🌸', weight: 5, queries: ['樱花 花海 壁纸 竖屏 高清', 'flowers spring wallpaper vertical'] },
+  { id: 'city', name: '城市', emoji: '🌆', weight: 5, queries: ['城市 夜景 壁纸 竖屏 高清', 'city skyline wallpaper vertical'] },
+  { id: 'game', name: '游戏', emoji: '🎮', weight: 5, queries: ['游戏 壁纸 竖屏 高清 角色', 'game art wallpaper vertical'] },
+  { id: 'guofeng', name: '国风', emoji: '🏮', weight: 5, queries: ['水墨 山水 画 壁纸 竖屏 高清', '古风 国风 插画 壁纸 竖屏'] },
+  { id: 'watercolor', name: '水彩', emoji: '🖌', weight: 5, queries: ['水彩 风景 插画 壁纸 竖屏', 'watercolor painting wallpaper vertical'] },
+  { id: 'pixel', name: '像素', emoji: '👾', weight: 5, queries: ['像素 风 壁纸 竖屏 高清', 'pixel art wallpaper vertical'] },
+  { id: 'cute', name: '萌宠', emoji: '🐹', weight: 5, queries: ['仓鼠 兔子 萌宠 壁纸 竖屏 高清', 'cute rabbit hamster wallpaper vertical'] },
+  { id: 'snow', name: '雪景', emoji: '❄️', weight: 5, queries: ['雪景 壁纸 竖屏 高清', 'winter snow wallpaper vertical'] },
+  { id: 'forest', name: '森林', emoji: '🌲', weight: 5, queries: ['森林 晨雾 壁纸 竖屏 高清', 'forest wallpaper vertical'] },
+  { id: 'sunset', name: '日落', emoji: '🌅', weight: 5, queries: ['日落 晚霞 壁纸 竖屏 高清', 'sunset sky wallpaper vertical'] },
+  { id: 'rain', name: '雨天', emoji: '🌧', weight: 5, queries: ['雨天 街景 壁纸 竖屏 高清', 'rainy day aesthetic wallpaper'] },
+  { id: 'coffee', name: '咖啡', emoji: '☕', weight: 5, queries: ['咖啡 拉花 壁纸 竖屏 高清', 'coffee aesthetic wallpaper vertical'] },
+  { id: 'dessert', name: '甜品', emoji: '🍮', weight: 5, queries: ['甜品 蛋糕 壁纸 竖屏 高清', 'dessert wallpaper vertical'] },
+  { id: 'whale', name: '海洋', emoji: '🐋', weight: 5, queries: ['鲸鱼 海底 壁纸 竖屏 高清', 'whale underwater wallpaper vertical'] },
+  { id: 'bird', name: '飞鸟', emoji: '🐦', weight: 5, queries: ['飞鸟 壁纸 竖屏 高清', 'bird photography wallpaper vertical'] },
+  { id: 'butterfly', name: '蝴蝶', emoji: '🦋', weight: 5, queries: ['蝴蝶 壁纸 竖屏 高清', 'butterfly wallpaper vertical'] },
+  { id: 'mecha', name: '机甲', emoji: '🤖', weight: 5, queries: ['机甲 壁纸 竖屏 高清', 'mecha wallpaper vertical'] },
+  { id: 'cyberpunk', name: '赛博', emoji: '🌃', weight: 5, queries: ['赛博朋克 城市 壁纸 竖屏 高清', 'cyberpunk city wallpaper vertical'] },
+  { id: 'aurora', name: '极光', emoji: '🌠', weight: 5, queries: ['极光 夜空 壁纸 竖屏 高清', 'aurora borealis wallpaper vertical'] },
+  { id: 'autumn', name: '秋天', emoji: '🍁', weight: 5, queries: ['秋天 枫叶 壁纸 竖屏 高清', 'autumn leaves wallpaper vertical'] },
+  { id: 'plant', name: '植物', emoji: '🪴', weight: 5, queries: ['多肉 植物 壁纸 竖屏 高清', 'plants aesthetic wallpaper vertical'] },
+  { id: 'retro', name: '复古', emoji: '📼', weight: 5, queries: ['复古 海报 壁纸 竖屏 高清', 'retro aesthetic wallpaper vertical'] },
 ]
 const CHECKIN_CATEGORY_BY_ID = new Map(CHECKIN_CATEGORIES.map((category) => [category.id, category]))
 function resolveCheckinCategory(avoid = '') {
@@ -87,6 +87,260 @@ function resolveCheckinCategory(avoid = '') {
     if (roll <= 0) return category
   }
   return pool[0]
+}
+
+/** 签到联网图缓存目录：每次联网取的新图落盘到这里，用 /checkin-online/<sha1>.<ext> 给平台拉。 */
+const CHECKIN_ONLINE_DIR = join(HOME, 'checkin-online')
+const CHECKIN_ONLINE_KEEP = 80
+const CHECKIN_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+const CHECKIN_STOCK_HOSTS = [
+  '699pic', 'shutterstock', 'alamy', 'istockphoto', 'dreamstime', 'iconscout', 'vecteezy',
+  'stock.adobe', '123rf', 'depositphotos', 'freepik', 'gettyimages', 'pixabay',
+  'nipic', 'sucai', '16pic', '588ku', 'qiantu', 'pikbest', 'huitu', 'ibaotu',
+]
+
+/** 从图片字节里读宽高（PNG / JPEG / GIF / WebP / BMP）。 */
+function readImageSizeFromBuffer(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 20) return null
+  if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) {
+    if (buffer.length < 24) return null
+    const width = buffer.readUInt32BE(16)
+    const height = buffer.readUInt32BE(20)
+    return width > 0 && height > 0 ? { width, height } : null
+  }
+  if (buffer[0] === 0x47 && buffer[1] === 0x49 && buffer[2] === 0x46) {
+    return { width: buffer.readUInt16LE(6), height: buffer.readUInt16LE(8) }
+  }
+  if (buffer[0] === 0x42 && buffer[1] === 0x4d) {
+    if (buffer.length < 26) return null
+    return { width: Math.abs(buffer.readInt32LE(18)), height: Math.abs(buffer.readInt32LE(22)) }
+  }
+  if (buffer[0] === 0x52 && buffer[1] === 0x49 && buffer[2] === 0x46 && buffer[3] === 0x46
+    && buffer[8] === 0x57 && buffer[9] === 0x45 && buffer[10] === 0x42 && buffer[11] === 0x50) {
+    const chunk = buffer.subarray(12, 16).toString('ascii')
+    if (chunk === 'VP8X' && buffer.length >= 30) {
+      return {
+        width: 1 + (buffer[24] | (buffer[25] << 8) | (buffer[26] << 16)),
+        height: 1 + (buffer[27] | (buffer[28] << 8) | (buffer[29] << 16)),
+      }
+    }
+    if (chunk === 'VP8L' && buffer.length >= 25) {
+      const bits = buffer.readUInt32LE(21)
+      return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 }
+    }
+    if (chunk === 'VP8 ' && buffer.length >= 30) {
+      for (let index = 12; index < Math.min(buffer.length - 8, 4096); index += 1) {
+        if (buffer[index] === 0x9d && buffer[index + 1] === 0x01 && buffer[index + 2] === 0x2a) {
+          return { width: buffer.readUInt16LE(index + 3) & 0x3fff, height: buffer.readUInt16LE(index + 5) & 0x3fff }
+        }
+      }
+    }
+    return null
+  }
+  if (buffer[0] === 0xff && buffer[1] === 0xd8) {
+    let index = 2
+    while (index < buffer.length - 9) {
+      if (buffer[index] !== 0xff) { index += 1; continue }
+      const marker = buffer[index + 1]
+      if (marker === 0xff) { index += 1; continue }
+      if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { index += 2; continue }
+      const length = buffer.readUInt16BE(index + 2)
+      const isSof = (marker >= 0xc0 && marker <= 0xc3) || (marker >= 0xc5 && marker <= 0xc7)
+        || (marker >= 0xc9 && marker <= 0xcb) || (marker >= 0xcd && marker <= 0xcf)
+      if (isSof && index + 9 <= buffer.length) {
+        return { height: buffer.readUInt16BE(index + 5), width: buffer.readUInt16BE(index + 7) }
+      }
+      if (!Number.isFinite(length) || length < 2) return null
+      index += 2 + length
+    }
+    return null
+  }
+  return null
+}
+
+/** Bing 图片搜索：按分类关键词 + 随机页取候选直链。 */
+async function searchBingCheckinCandidates(queries) {
+  const list = Array.isArray(queries) && queries.length > 0 ? queries : []
+  if (list.length === 0) return []
+  const query = list[Math.floor(Math.random() * list.length)]
+  const first = [1, 36, 71][Math.floor(Math.random() * 3)]
+  const url = `https://www.bing.com/images/async?q=${encodeURIComponent(query)}&first=${first}&count=35&mkt=zh-CN&adlt=strict&qft=+filterui:imagesize-large+filterui:aspect-tall`
+  try {
+    const response = await fetch(url, {
+      headers: { 'user-agent': CHECKIN_UA, 'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8' },
+      signal: AbortSignal.timeout(12000),
+    })
+    if (!response.ok) return []
+    const html = await response.text()
+    const found = []
+    for (const match of html.matchAll(/murl(?:&quot;|")\s*:\s*(?:&quot;|")([^"&]+)/g)) {
+      const raw = match[1].replace(/\\\//g, '/').replace(/\\u0026/g, '&')
+      if (!/^https?:\/\//i.test(raw) || found.includes(raw)) continue
+      try {
+        const host = new URL(raw).hostname.toLowerCase()
+        if (CHECKIN_STOCK_HOSTS.some((blocked) => host.includes(blocked))) continue
+      } catch { continue }
+      if (/\.svg(\?|$)/i.test(raw)) continue
+      found.push(raw)
+    }
+    return found.map((item) => ({ url: item }))
+  } catch {
+    return []
+  }
+}
+
+/** 下载并校验一张签到图：是图片、够大、不超过 9MB、能读出宽高、构图合适。 */
+async function downloadCheckinImage(url) {
+  try {
+    const response = await fetch(url, {
+      redirect: 'follow',
+      headers: { 'user-agent': CHECKIN_UA, accept: 'image/avif,image/webp,image/*,*/*;q=0.8' },
+      signal: AbortSignal.timeout(5000),
+    })
+    if (!response.ok) return null
+    const type = String(response.headers.get('content-type') || '').toLowerCase()
+    if (type && !type.startsWith('image/')) return null
+    const declared = Number(response.headers.get('content-length') || 0)
+    if (Number.isFinite(declared) && declared > 9_000_000) return null
+    const buffer = Buffer.from(await response.arrayBuffer())
+    if (buffer.length < 30000 || buffer.length > 9_000_000) return null
+    const size = readImageSizeFromBuffer(buffer)
+    if (size === null || size.width <= 0 || size.height <= 0) return null
+    if (Math.min(size.width, size.height) < 800) return null
+    const ratio = size.height / size.width
+    if (ratio < 0.6 || ratio > 2.6) return null
+    return { buffer, width: size.width, height: size.height, contentType: type || 'image/jpeg' }
+  } catch {
+    return null
+  }
+}
+
+/** 只保留最新 80 张联网签到图，避免缓存目录无限长大。 */
+function pruneCheckinOnlineImages() {
+  try {
+    const files = readdirSync(CHECKIN_ONLINE_DIR).filter((name) => /^[a-f0-9]{40}\.(jpg|png|webp|gif)$/.test(name))
+    if (files.length <= CHECKIN_ONLINE_KEEP) return
+    const sorted = files
+      .map((name) => {
+        try { return { name, mtime: statSync(join(CHECKIN_ONLINE_DIR, name)).mtimeMs } } catch { return { name, mtime: 0 } }
+      })
+      .sort((left, right) => right.mtime - left.mtime)
+    for (const item of sorted.slice(CHECKIN_ONLINE_KEEP)) {
+      try { unlinkSync(join(CHECKIN_ONLINE_DIR, item.name)) } catch { /* 忽略 */ }
+    }
+  } catch { /* 忽略 */ }
+}
+
+function saveCheckinOnlineImage(image) {
+  try {
+    mkdirSync(CHECKIN_ONLINE_DIR, { recursive: true })
+    const sha1 = createHash('sha1').update(image.buffer).digest('hex')
+    const ext = image.contentType.includes('png') ? 'png'
+      : image.contentType.includes('webp') ? 'webp'
+        : image.contentType.includes('gif') ? 'gif' : 'jpg'
+    const file = `${sha1}.${ext}`
+    const path = join(CHECKIN_ONLINE_DIR, file)
+    if (!existsSync(path)) writeFileSync(path, image.buffer)
+    pruneCheckinOnlineImages()
+    return { file, hash: sha1 }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 联网找一张没用过的签到图（每次签到都去网上取新图）。
+ * 顺序：分类专用 API（猫/狗）→ Bing 分类关键词 → 二次元 nekos.best → Picsum 随机图兜底。
+ */
+async function fetchOnlineCheckinImage(category, usedHashes = new Set()) {
+  const groups = []
+  if (category.id === 'cat') {
+    try {
+      const response = await fetch('https://api.thecatapi.com/v1/images/search?limit=10&mime_types=jpg,png', {
+        headers: { 'user-agent': CHECKIN_UA }, signal: AbortSignal.timeout(8000),
+      })
+      if (response.ok) {
+        const list = await response.json().catch(() => null)
+        if (Array.isArray(list)) groups.push(list.map((item) => ({ url: String(item?.url ?? '') })))
+      }
+    } catch { /* 换下一个图源 */ }
+  }
+  if (category.id === 'dog') {
+    try {
+      const response = await fetch('https://dog.ceo/api/breeds/image/random/10', {
+        headers: { 'user-agent': CHECKIN_UA }, signal: AbortSignal.timeout(8000),
+      })
+      if (response.ok) {
+        const data = await response.json().catch(() => null)
+        if (Array.isArray(data?.message)) groups.push(data.message.map((url) => ({ url })))
+      }
+    } catch { /* 换下一个图源 */ }
+  }
+  try { groups.push(await searchBingCheckinCandidates(category.queries ?? [])) } catch { /* 换下一个图源 */ }
+  if (category.id === 'anime') {
+    try {
+      const response = await fetch('https://nekos.best/api/v2/neko?amount=20', {
+        headers: { 'user-agent': CHECKIN_UA }, signal: AbortSignal.timeout(8000),
+      })
+      if (response.ok) {
+        const data = await response.json().catch(() => null)
+        if (Array.isArray(data?.results)) groups.push(data.results.map((item) => ({ url: String(item?.url ?? '') })))
+      }
+    } catch { /* 换下一个图源 */ }
+  }
+  const base = publicPanelBase().replace(/\/+$/, '')
+  const tryGroup = async (candidates, limit) => {
+    let attempts = 0
+    for (const candidate of candidates) {
+      if (attempts >= limit) break
+      attempts += 1
+      const image = await downloadCheckinImage(String(candidate?.url ?? ''))
+      if (image === null) continue
+      const hash = createHash('sha1').update(image.buffer).digest('hex')
+      if (usedHashes.has(hash)) continue
+      const saved = saveCheckinOnlineImage(image)
+      if (saved === null) continue
+      return {
+        url: `${base}/checkin-online/${saved.file}`,
+        width: image.width,
+        height: image.height,
+        character: '',
+        work: '',
+        category: category.id,
+        categoryName: category.name,
+        categoryEmoji: category.emoji,
+        onlineHash: hash,
+        poolFile: '',
+      }
+    }
+    return null
+  }
+  for (const group of groups) {
+    const candidates = group
+      .filter((item) => /^https?:\/\//i.test(String(item?.url ?? '')))
+      .sort(() => Math.random() - 0.5)
+    const found = await tryGroup(candidates, 6)
+    if (found !== null) return found
+  }
+  // Picsum 随机图兜底（不锁分类，但保证是网上新图）
+  try {
+    const page = 1 + Math.floor(Math.random() * 80)
+    const response = await fetch(`https://picsum.photos/v2/list?page=${page}&limit=20`, {
+      headers: { 'user-agent': CHECKIN_UA }, signal: AbortSignal.timeout(8000),
+    })
+    if (response.ok) {
+      const list = await response.json().catch(() => null)
+      if (Array.isArray(list)) {
+        const candidates = list
+          .filter((item) => item?.id !== undefined && item?.id !== null)
+          .map((item) => ({ url: `https://picsum.photos/id/${item.id}/900/1350` }))
+          .sort(() => Math.random() - 0.5)
+        const found = await tryGroup(candidates, 6)
+        if (found !== null) return found
+      }
+    }
+  } catch { /* 忽略 */ }
+  return null
 }
 
 const logger = {
@@ -1690,12 +1944,19 @@ function pickCheckinFromPool(usedFiles, categoryId = 'anime') {
   }
 }
 
-/** 取一张签到配图（按类型抽精选池，池子空了退回公开图源，再失败就只发文字）。 */
-async function fetchCheckinImage(usedFiles = new Set(), avoidCategory = '') {
+/** 取一张签到配图：默认联网找新图，联网失败才用本地精选池兜底。 */
+async function fetchCheckinImage(usedFiles = new Set(), avoidCategory = '', usedHashes = new Set()) {
   const category = resolveCheckinCategory(avoidCategory)
+  // 1) 联网搜索新图（每次都去网上找不一样的，不优先用本地池）
+  const online = await fetchOnlineCheckinImage(category, usedHashes)
+  if (online !== null) return online
+  if (category.id !== 'anime') {
+    const animeOnline = await fetchOnlineCheckinImage(CHECKIN_CATEGORY_BY_ID.get('anime'), usedHashes)
+    if (animeOnline !== null) return animeOnline
+  }
+  // 2) 联网失败才用本地精选池兜底，别让签到没图
   const fromPool = pickCheckinFromPool(usedFiles, category.id)
   if (fromPool !== null) return fromPool
-  // 这个类型还没有池图 → 先用二次元的图兜底，别让签到没图
   if (category.id !== 'anime') {
     const anime = pickCheckinFromPool(usedFiles, 'anime')
     if (anime !== null) return anime
@@ -1724,6 +1985,17 @@ function usedCheckinPoolFiles() {
   for (const item of Object.values(state.checkins ?? {})) {
     if (item && typeof item === 'object' && typeof item.poolFile === 'string' && item.poolFile.length > 0) {
       used.add(item.poolFile)
+    }
+  }
+  return used
+}
+
+/** 已经用过的联网签到图内容哈希（全局去重：链接变了但同一张图也不再发）。 */
+function usedCheckinOnlineHashes() {
+  const used = new Set()
+  for (const item of Object.values(state.checkins ?? {})) {
+    if (item && typeof item === 'object' && typeof item.onlineHash === 'string' && item.onlineHash.length > 0) {
+      used.add(item.onlineHash)
     }
   }
   return used
@@ -1767,10 +2039,11 @@ async function tryCheckIn({ accountId, bot, groupOpenid, data, text, passive = {
   record.memberOpenid = memberOpenid
   record.accountId = accountId
 
-  // 换一张没用过的图（类型随机轮换，避开上次用过的类型）；拿不到就只发文字
-  const picture = await fetchCheckinImage(usedCheckinPoolFiles(), String(record.category ?? ''))
+  // 换一张没用过的图（默认联网找新图，类型随机轮换，避开上次用过的类型）；拿不到就只发文字
+  const picture = await fetchCheckinImage(usedCheckinPoolFiles(), String(record.category ?? ''), usedCheckinOnlineHashes())
   record.imageUrl = picture?.url ?? ''
   record.poolFile = String(picture?.poolFile ?? '')
+  record.onlineHash = String(picture?.onlineHash ?? '')
   record.category = String(picture?.category ?? '')
   record.categoryName = String(picture?.categoryName ?? '')
   record.categoryEmoji = String(picture?.categoryEmoji ?? '')
@@ -3067,6 +3340,29 @@ const server = createServer(async (req, res) => {
       } catch (error) {
         res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' })
         res.end(String(error))
+      }
+      return
+    }
+    // 签到联网图：每次联网取的新图落盘在这里，QQ 平台会来拉，所以不带 token。
+    // 只认 <sha1>.<ext> 这种缓存文件名，挡掉目录穿越。
+    if (url.pathname.startsWith('/checkin-online/')) {
+      const file = decodeURIComponent(url.pathname.slice('/checkin-online/'.length))
+      if (!/^[a-f0-9]{40}\.(jpg|png|webp|gif)$/.test(file)) {
+        res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
+        res.end('not found')
+        return
+      }
+      try {
+        const buffer = readFileSync(join(CHECKIN_ONLINE_DIR, file))
+        const lower = file.toLowerCase()
+        const type = lower.endsWith('.png') ? 'image/png'
+          : lower.endsWith('.webp') ? 'image/webp'
+            : lower.endsWith('.gif') ? 'image/gif' : 'image/jpeg'
+        res.writeHead(200, { 'content-type': type, 'content-length': buffer.length, 'cache-control': 'public, max-age=86400' })
+        res.end(buffer)
+      } catch {
+        res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
+        res.end('not found')
       }
       return
     }
