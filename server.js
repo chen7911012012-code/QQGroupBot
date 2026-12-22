@@ -1175,8 +1175,19 @@ async function handleJoinVerify({ accountId, bot, groupOpenid, memberOpenid, mem
   const failAction = rule.failAction === 'mute' ? 'mute' : 'kick'
   const muteMinutes = Number(rule.muteMinutes) || 60
   const adapter = botForGroup(accountId, groupOpenid) ?? bot
-  // 按钮验证需要官方机器人（OneBot 没有消息按钮），OneBot-only 群自动退回发送数字
-  const method = rule.method === 'button' && adapter && adapter.isOneBotOnly !== true ? 'button' : 'code'
+  // 按钮验证需要官方机器人（OneBot 没有消息按钮），且平台要开通互动事件权限；
+  // 不满足时自动退回发送数字（否则成员被入群禁言后无路可走）。
+  const configuredMethod = rule.method === 'button' ? 'button' : 'code'
+  const interactionAvailable = adapter && adapter.isOneBotOnly !== true && adapter.status?.interactionAvailable !== false
+  const method = configuredMethod === 'button' && interactionAvailable ? 'button' : 'code'
+  if (configuredMethod === 'button' && !interactionAvailable) {
+    logEntry({
+      accountId, accountName: bot.name, groupOpenid, memberOpenid,
+      text: 'QQ 平台未开通互动事件权限（按钮回调），按钮验证已自动改为发送数字，本次入群不执行入群直接禁言；请在 QQ 开放平台开通「消息按钮/互动事件」后再用按钮方式',
+      level: 'warn', kind: 'join-verify',
+    })
+  }
+  const effectiveMinutes = method === 'button' ? Math.max(Number(minutes) || 2, 5) : (Number(minutes) || 2)
   // 群里正在全员禁言 / 处于定时禁言时段：发送数字方式下新成员发不了验证码，
   // 这时不验证、不建倒计时，等禁言结束本人发第一条消息再开始（和 DSH 插件一致）。
   // 按钮方式不需要成员发言，所以不用延后。
@@ -1196,7 +1207,7 @@ async function handleJoinVerify({ accountId, bot, groupOpenid, memberOpenid, mem
     // 欢迎语照常发（返回 false 让 handleMemberAdd 继续走欢迎流程）
     return false
   }
-  const entry = startVerification(accountId, groupOpenid, memberOpenid, memberName, { failAction, muteMinutes, minutes, method })
+  const entry = startVerification(accountId, groupOpenid, memberOpenid, memberName, { failAction, muteMinutes, minutes: effectiveMinutes, method })
   entry.failAction = failAction
   entry.muteMinutes = muteMinutes
   // 新人入群直接禁言 30 天（按钮方式配套；验证通过自动解禁）
@@ -1220,7 +1231,7 @@ async function handleJoinVerify({ accountId, bot, groupOpenid, memberOpenid, mem
   }
   if (method === 'button') {
     try {
-      const buttonText = `欢迎 ${memberName || '新成员'} 进群！请在 ${minutes} 分钟内点击下方与图片里 6 位验证码相同的数字按钮完成验证（不用发消息）。答错 2 次会被${failAction === 'mute' ? `禁言 ${muteMinutes} 分钟` : '移出'}。`
+      const buttonText = `欢迎 ${memberName || '新成员'} 进群！请在 ${effectiveMinutes} 分钟内点击下方与图片里 6 位验证码相同的数字按钮完成验证（不用发消息）；如果按钮点不了，请 @我 回复图片里的 6 位验证码。答错 2 次会被${failAction === 'mute' ? `禁言 ${muteMinutes} 分钟` : '移出'}。`
       const markdown = `![验证码 #320px #128px](${verifyImageUrl(entry.id)})\n\n<qqbot-at-user id="${memberOpenid}"/> ${buttonText}`
       await adapter.sendGroupKeyboard(groupOpenid, { markdown, keyboard: verifyKeyboard(entry.options) })
       entry.sent = true
@@ -1245,7 +1256,7 @@ async function handleJoinVerify({ accountId, bot, groupOpenid, memberOpenid, mem
   const url = verifyImageUrl(entry.id)
   const text = [
     `欢迎 ${memberName || '新成员'} 进群！`,
-    `请在 ${minutes} 分钟内 @我 回复图片里的 6 位验证码（答错 2 次会被${failAction === 'mute' ? `禁言 ${muteMinutes} 分钟` : '移出'}）。`,
+    `请在 ${effectiveMinutes} 分钟内 @我 回复图片里的 6 位验证码（答错 2 次会被${failAction === 'mute' ? `禁言 ${muteMinutes} 分钟` : '移出'}）。`,
   ].join('\n')
   try {
     await adapter.sendGroupRich(groupOpenid, text, { url, width: 320, height: 128, alt: '验证码', mention: memberOpenid })
@@ -1428,6 +1439,10 @@ async function tryVerifyInteraction({ accountId, bot, data, eventId }) {
   const buttonData = String(resolved.button_data ?? '')
   const buttonId = String(resolved.button_id ?? '')
   const optionId = buttonData.startsWith('vf:') ? buttonData.slice(3) : buttonId
+  logEntry({
+    accountId, accountName: bot.name, groupOpenid, memberOpenid,
+    text: `收到按钮点击：成员 ${memberOpenid.slice(-6)}，按钮 ${optionId || '（空）'}`, level: 'info', kind: 'join-verify',
+  })
   if (optionId.length === 0) return
   const adapter = botForGroup(accountId, groupOpenid) ?? bot
   const reply = async (text) => {
