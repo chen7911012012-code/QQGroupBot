@@ -788,6 +788,8 @@ function renderJoin() {
     var wl = whitelistRules[key] || {};
     var failAction = jv.failAction === 'mute' ? 'mute' : 'kick';
     var muteMinutes = jv.muteMinutes == null ? 60 : jv.muteMinutes;
+    var jvMethod = jv.method === 'button' ? 'button' : 'code';
+    var jvMuteOnJoin = jv.muteOnJoin === 'mute30d' ? 'mute30d' : 'none';
     var publicHint = state.publicBaseUrl ? '' : '<div class="muted" style="margin-top:6px;color:var(--warn)">需要先配置公网地址，否则 QQ 拉不到验证码图片</div>';
     return '<div class="card" style="margin:0">'
       + '<h3>' + esc(groupLabel(item)) + '</h3>'
@@ -824,6 +826,11 @@ function renderJoin() {
       + '<div style="font-weight:600;margin-bottom:6px">入群人机验证</div>'
       + '<label class="check"><input type="checkbox" data-jv-en="' + esc(key) + '"' + (jv.enabled ? ' checked' : '') + '> 启用入群人机验证</label>'
       + publicHint
+      + '<div class="row" style="margin-top:8px">'
+      + '<label class="muted" style="flex:1 1 220px">验证方式<select data-jv-method="' + esc(key) + '"><option value="code"' + (jvMethod === 'code' ? ' selected' : '') + '>发送数字（原方式）</option><option value="button"' + (jvMethod === 'button' ? ' selected' : '') + '>点击按钮（图片+文字+6个数字按钮）</option></select></label>'
+      + '<label class="muted" style="flex:1 1 220px">新人入群后<select data-jv-mute="' + esc(key) + '"><option value="none"' + (jvMuteOnJoin === 'none' ? ' selected' : '') + '>不禁言（原方式）</option><option value="mute30d"' + (jvMuteOnJoin === 'mute30d' ? ' selected' : '') + '>直接禁言 30 天（验证通过自动解禁）</option></select></label>'
+      + '</div>'
+      + '<div class="muted">按钮方式：6 个不重复的 6 位数字按钮，其中一个是图片里的正确验证码，位置随机；点对即通过、不用发消息。发送数字方式下不会执行入群直接禁言。</div>'
       + '<div class="row" style="margin-top:8px">'
       + '<label class="muted" style="flex:1 1 170px">验证失败处理<select data-jv-fail="' + esc(key) + '"><option value="kick"' + (failAction === 'kick' ? ' selected' : '') + '>踢出</option><option value="mute"' + (failAction === 'mute' ? ' selected' : '') + '>禁言</option></select></label>'
       + '<label class="muted" style="flex:1 1 140px">禁言分钟数<input data-jv-minutes="' + esc(key) + '" type="number" min="1" max="43200" value="' + esc(muteMinutes) + '"></label>'
@@ -1297,6 +1304,8 @@ document.addEventListener('click', function (event) {
       return;
     }
     var jvFailAction = val('[data-jv-fail="' + jvKey + '"]') === 'mute' ? 'mute' : 'kick';
+    var jvMethod = val('[data-jv-method="' + jvKey + '"]') === 'button' ? 'button' : 'code';
+    var jvMuteOnJoin = val('[data-jv-mute="' + jvKey + '"]') === 'mute30d' ? 'mute30d' : 'none';
     var jvMinutes = Number(val('[data-jv-minutes="' + jvKey + '"]'));
     if (jvMinutes < 1) jvMinutes = 1;
     if (jvMinutes > 43200) jvMinutes = 43200;
@@ -1304,7 +1313,7 @@ document.addEventListener('click', function (event) {
     act(function () {
       return api('/api/group-rule', {
         action: 'save', accountId: jvParts.accountId, groupOpenid: jvParts.groupOpenid,
-        joinVerify: { enabled: jvEnabled, failAction: jvFailAction, muteMinutes: jvMinutes }
+        joinVerify: { enabled: jvEnabled, failAction: jvFailAction, muteMinutes: jvMinutes, method: jvMethod, muteOnJoin: jvMuteOnJoin }
       });
     }, '人机验证设置已保存');
     return;
