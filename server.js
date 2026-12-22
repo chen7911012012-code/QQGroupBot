@@ -39,11 +39,13 @@ const VERSION = (() => {
 const CHECKIN_POOL_DIR = join(APP_DIR, 'assets', 'checkin-pool')
 /**
  * 签到图片类型（跟 DSH 插件保持一致）：二次元 / 风景 / 猫猫 / 美食 / 插画 /
- * 狗狗 / 星空 / 海边 / 花海 / 城市 / 游戏 / 国风 / 水彩 / 像素 / 萌宠，
+ * 狗狗 / 星空 / 海边 / 花海 / 城市 / 游戏 / 国风 / 水彩 / 像素 / 萌宠 /
+ * 雪景 / 森林 / 日落 / 雨天 / 咖啡 / 甜品 / 海洋 / 飞鸟 / 蝴蝶 / 机甲 /
+ * 赛博 / 极光 / 秋天 / 植物 / 复古，共 30 种。
  * 每次签到按权重随机抽一个类型，同一个人避开上次用过的类型。
  */
 const CHECKIN_CATEGORIES = [
-  { id: 'anime', name: '二次元', emoji: '🎴', weight: 25 },
+  { id: 'anime', name: '二次元', emoji: '🎴', weight: 20 },
   { id: 'scenery', name: '风景', emoji: '🌿', weight: 5 },
   { id: 'cat', name: '猫猫', emoji: '🐱', weight: 5 },
   { id: 'food', name: '美食', emoji: '🍰', weight: 5 },
@@ -58,6 +60,21 @@ const CHECKIN_CATEGORIES = [
   { id: 'watercolor', name: '水彩', emoji: '🖌', weight: 5 },
   { id: 'pixel', name: '像素', emoji: '👾', weight: 5 },
   { id: 'cute', name: '萌宠', emoji: '🐹', weight: 5 },
+  { id: 'snow', name: '雪景', emoji: '❄️', weight: 5 },
+  { id: 'forest', name: '森林', emoji: '🌲', weight: 5 },
+  { id: 'sunset', name: '日落', emoji: '🌅', weight: 5 },
+  { id: 'rain', name: '雨天', emoji: '🌧', weight: 5 },
+  { id: 'coffee', name: '咖啡', emoji: '☕', weight: 5 },
+  { id: 'dessert', name: '甜品', emoji: '🍮', weight: 5 },
+  { id: 'whale', name: '海洋', emoji: '🐋', weight: 5 },
+  { id: 'bird', name: '飞鸟', emoji: '🐦', weight: 5 },
+  { id: 'butterfly', name: '蝴蝶', emoji: '🦋', weight: 5 },
+  { id: 'mecha', name: '机甲', emoji: '🤖', weight: 5 },
+  { id: 'cyberpunk', name: '赛博', emoji: '🌃', weight: 5 },
+  { id: 'aurora', name: '极光', emoji: '🌠', weight: 5 },
+  { id: 'autumn', name: '秋天', emoji: '🍁', weight: 5 },
+  { id: 'plant', name: '植物', emoji: '🪴', weight: 5 },
+  { id: 'retro', name: '复古', emoji: '📼', weight: 5 },
 ]
 const CHECKIN_CATEGORY_BY_ID = new Map(CHECKIN_CATEGORIES.map((category) => [category.id, category]))
 function resolveCheckinCategory(avoid = '') {
