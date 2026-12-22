@@ -135,6 +135,23 @@ section{display:none}section.on{display:block}
       <div class="muted" id="wlHint"></div>
     </div>
     <div class="card">
+      <h2>入群人机验证（本群）</h2>
+      <p class="muted">点击按钮：一条消息带图片、文字和 6 个随机数字按钮，其中一个是图片里的正确验证码，点对即通过、不用发消息。发送数字：原方式，@机器人 回复图片里的 6 位验证码。发送数字方式下不会执行入群直接禁言。</p>
+      <div class="row" style="margin-top:8px">
+        <span class="muted">验证方式</span>
+        <select id="jvMethod" style="max-width:240px">
+          <option value="code">发送数字（原方式）</option>
+          <option value="button">点击按钮（图片+文字+6个数字按钮）</option>
+        </select>
+        <span class="muted">新人入群后</span>
+        <select id="jvMuteOnJoin" style="max-width:220px">
+          <option value="none">不禁言</option>
+          <option value="mute30d">直接禁言 30 天（验证通过自动解禁）</option>
+        </select>
+        <button class="sm" id="jvSave">保存</button>
+      </div>
+    </div>
+    <div class="card">
       <h2>群功能开关</h2>
       <div id="featureGrid"></div>
       <div class="row" style="margin-top:10px"><button class="sm" id="featureSave">保存开关</button></div>
@@ -235,6 +252,10 @@ function render() {
   $('wlHint').textContent = wl.enabled === true
     ? '已启用 · 名单里现在有 ' + (Number(wl.count) || 0) + ' 个 QQ 号 · 名单外：' + (wl.outside === 'reject' ? '自动拒绝' : '不管')
     : (wl.url ? '未启用' : '还没配置名单链接');
+  // 入群人机验证（本群）
+  var jv = data.joinVerify || {};
+  if ($('jvMethod') && document.activeElement !== $('jvMethod')) $('jvMethod').value = jv.method === 'button' ? 'button' : 'code';
+  if ($('jvMuteOnJoin') && document.activeElement !== $('jvMuteOnJoin')) $('jvMuteOnJoin').value = jv.muteOnJoin === 'mute30d' ? 'mute30d' : 'none';
   // 功能开关
   var features = data.features || {};
   var keys = Object.keys(FEATURE_LABELS);
@@ -245,7 +266,8 @@ function render() {
   // 设置权限
   ['welcomeOn', 'welcomeText', 'welcomeSave', 'qaOn', 'qaQuestion', 'qaAnswer', 'qaSave',
     'levelOn', 'levelMin', 'levelSave', 'starOn', 'starRepo', 'starSave',
-    'wlOn', 'wlUrl', 'wlOutside', 'wlSave', 'featureSave'].forEach(function (id) {
+    'wlOn', 'wlUrl', 'wlOutside', 'wlSave', 'featureSave',
+    'jvMethod', 'jvMuteOnJoin', 'jvSave'].forEach(function (id) {
     var el = $(id);
     if (el) el.disabled = !p.settings;
   });
@@ -319,6 +341,13 @@ $('featureSave').onclick = function () {
   });
   api('/gapi/settings', { kind: 'features', enabled: picked })
     .then(function () { toast('功能开关已保存', true); }).catch(function (e) { toast(e.message, false); });
+};
+$('jvSave').onclick = function () {
+  api('/gapi/settings', {
+    kind: 'joinVerify',
+    method: $('jvMethod').value === 'button' ? 'button' : 'code',
+    muteOnJoin: $('jvMuteOnJoin').value === 'mute30d' ? 'mute30d' : 'none',
+  }).then(function () { toast('入群验证设置已保存', true); }).catch(function (e) { toast(e.message, false); });
 };
 $('infoBtn').onclick = function () {
   $('infoText').textContent = '读取中…';
