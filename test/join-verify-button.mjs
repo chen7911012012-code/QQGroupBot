@@ -1,9 +1,10 @@
 /**
- * 入群人机验证：按钮方式测试
+ * 入群人机验证：按钮方式测试（指令按钮）
  *   1. 一条消息里同时带图片、文字和 6 个数字按钮（其中一个是正确验证码，位置随机）
- *   2. 点错一次 → 用 event_id 回复、记一次失败、不踢人
- *   3. 点对 → 验证通过、清除验证记录
- *   4. 新人入群直接禁言 30 天，验证通过后自动解禁
+ *   2. 按钮是指令按钮：action.type=2 + enter=true，点一下自动发送该数字（不走互动回调）
+ *   3. 点错一次 → 记一次失败、不踢人
+ *   4. 点对 → 验证通过、清除验证记录
+ *   5. 按钮方式不执行入群直接禁言 30 天（指令按钮需要成员能发消息）
  *
  * 运行：node test/join-verify-button.mjs
  */
@@ -20,7 +21,6 @@ process.env.QQSTARBOT_VERIFY_TTL_MS = '30000'
 
 const realFetch = globalThis.fetch
 const messages = []
-const interactions = []
 const muteCalls = []
 const kickCalls = []
 let muteRule = null
@@ -40,10 +40,6 @@ globalThis.fetch = async (url, init = {}) => {
         global_rule: muteRule ?? { mode: 'none', schedule_rules: [], recurring_rules: [] },
         members: [],
       }), { status: 200, headers: { 'content-type': 'application/json' } })
-    }
-    if (method === 'PUT' && target.includes('/interactions/')) {
-      interactions.push({ target, body })
-      return new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } })
     }
     if (method === 'POST' && target.includes('/restrict_chat_setting')) {
       const member = body?.members?.[0] ?? {}
@@ -116,15 +112,15 @@ function emitMemberAdd(memberOpenid, username) {
     }),
   }))
 }
-function emitInteraction(memberOpenid, optionId, id) {
+function emitGroupMessage(memberOpenid, content) {
   seq += 1
   socket.dispatchEvent(new MessageEvent('message', {
     data: JSON.stringify({
-      id: `INTERACTION_CREATE:${id}`, op: 0, s: seq, t: 'INTERACTION_CREATE',
+      op: 0, s: seq, t: 'GROUP_MESSAGE_CREATE',
       d: {
-        id, type: 11, scene: 'group', chat_type: 1,
-        group_openid: 'GROUP-B', group_member_openid: memberOpenid,
-        data: { type: 11, resolved: { button_data: `vf:${optionId}`, button_id: optionId } },
+        id: `EV-${memberOpenid}-${seq}`, content, group_openid: 'GROUP-B',
+        mentions: [{ bot: true, is_you: true }],
+        author: { member_openid: memberOpenid, member_nickname: memberOpenid, member_role: 'member' },
       },
     }),
   }))
@@ -153,40 +149,35 @@ const options = Array.isArray(entry?.options) ? entry.options : []
 check('按钮验证消息：图片+文字+6个数字按钮合成一条', Boolean(btnMessage)
   && String(btnMessage.body.markdown?.content ?? '').includes('/verify/')
   && btnMessage.body.markdown.content.includes('qqbot-at-user id="BTN-USER-1"')
-  && btnMessage.body.markdown.content.includes('不用发消息')
+  && btnMessage.body.markdown.content.includes('点一下会自动发送验证码')
   && buttons.length === 6
-  && buttons.every((button) => button.action?.type === 1 && button.action?.permission?.type === 2))
+  && buttons.every((button) => button.action?.type === 2 && button.action?.enter === true
+    && button.action?.permission?.type === 2 && /^\d{6}$/.test(String(button.action?.data ?? ''))))
 check('6 个按钮数字互不重复，恰好一个是正确验证码', labels.length === 6 && new Set(labels).size === 6
   && labels.every((label) => /^\d{6}$/.test(label))
   && options.filter((option) => option.correct === true).length === 1
   && options.find((option) => option.correct === true)?.code === entry?.code
   && labels.includes(entry?.code), JSON.stringify({ labels, options: options.map((o) => o.correct) }))
-const joinMute = muteCalls.find((call) => call.op === 'add' && call.member === 'BTN-USER-1')
-const muteDelay = joinMute ? Date.parse(joinMute.expire) - Date.now() : 0
-check('新人入群直接禁言 30 天', Boolean(joinMute) && muteDelay > 29 * 24 * 60 * 60_000 && muteDelay <= 30 * 24 * 60 * 60_000 + 60_000, String(muteDelay))
+check('按钮方式不执行入群直接禁言（指令按钮需要成员发消息）',
+  !muteCalls.some((call) => call.op === 'add' && call.member === 'BTN-USER-1'))
 
 const wrong = options.find((option) => option.correct !== true)
 const beforeWrong = messages.length
-emitInteraction('BTN-USER-1', wrong?.id ?? '', 'inter-b1')
+emitGroupMessage('BTN-USER-1', wrong?.code ?? '000000')
 await later(400)
-const ack = interactions.find((item) => item.target.endsWith('/interactions/inter-b1'))
-const wrongReply = messages.slice(beforeWrong).find((item) => item.body?.event_id === 'INTERACTION_CREATE:inter-b1')
+const wrongSent = messages.slice(beforeWrong).some((item) => String(item.body?.content ?? item.body?.markdown?.content ?? '').includes('验证码不对'))
 const afterWrongState = await getState()
 const afterWrongEntry = (afterWrongState.joinVerifications || []).find((item) => item.memberOpenid === 'BTN-USER-1')
-check('点错按钮：ACK 互动并用 event_id 回复', Boolean(ack) && ack.body?.code === 0
-  && Boolean(wrongReply) && String(wrongReply.body?.content ?? '').includes('数字不对'))
-check('点错一次只记失败、不踢人', afterWrongEntry?.failures === 1 && kickCalls.length === 0)
+check('点错一次只记失败、不踢人', wrongSent && afterWrongEntry?.failures === 1 && kickCalls.length === 0,
+  JSON.stringify({ wrongSent, failures: afterWrongEntry?.failures, kicks: kickCalls.length, last: messages.slice(-3).map((m) => m.body?.content ?? m.body?.markdown?.content) }))
 
 const correct = options.find((option) => option.correct === true)
 const beforeRight = messages.length
-const beforeMute = muteCalls.length
-emitInteraction('BTN-USER-1', correct?.id ?? '', 'inter-b2')
+emitGroupMessage('BTN-USER-1', correct?.code ?? '')
 await later(400)
-const rightReply = messages.slice(beforeRight).find((item) => item.body?.event_id === 'INTERACTION_CREATE:inter-b2')
-const lift = muteCalls.slice(beforeMute).find((call) => call.op === 'del' && call.member === 'BTN-USER-1')
+const rightSent = messages.slice(beforeRight).some((item) => String(item.body?.content ?? item.body?.markdown?.content ?? '').includes('验证通过'))
 const finalState = await getState()
-check('点对按钮：验证通过、不用发消息', Boolean(rightReply) && String(rightReply.body?.content ?? '').includes('验证通过'))
-check('验证通过后自动解除入群禁言', Boolean(lift))
+check('点对按钮（自动发送数字）：验证通过', rightSent)
 check('验证通过后记录清除', !(finalState.joinVerifications || []).some((item) => item.memberOpenid === 'BTN-USER-1'))
 
 await later(300)
