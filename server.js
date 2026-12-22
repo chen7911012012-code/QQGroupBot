@@ -1020,15 +1020,21 @@ function makeVerifyOptions(code) {
   return options
 }
 
-/** 把 6 个数字选项拼成 QQ 消息按钮（每行 3 个，共 2 行；点击回传 action.type=1）。 */
+/**
+ * 把 6 个数字选项拼成 QQ 消息按钮（每行 3 个，共 2 行）。
+ * 用「指令按钮」（action.type=2 + enter=true）：点一下客户端自动发送 @机器人 + 这个数字，
+ * 不走互动回调（INTERACTION_CREATE），不需要平台给机器人开互动权限。
+ */
 function verifyKeyboard(options) {
   const toButton = (option) => ({
     id: option.id,
     render_data: { label: option.code, visited_label: option.code, style: 1 },
     action: {
-      type: 1,
+      type: 2,
       permission: { type: 2, specify_role_ids: [], specify_user_ids: [] },
-      data: `vf:${option.id}`,
+      data: option.code,
+      enter: true,
+      reply: true,
       unsupport_tips: '请升级 QQ 客户端后点击按钮验证',
     },
   })
@@ -1210,28 +1216,18 @@ async function handleJoinVerify({ accountId, bot, groupOpenid, memberOpenid, mem
   const entry = startVerification(accountId, groupOpenid, memberOpenid, memberName, { failAction, muteMinutes, minutes: effectiveMinutes, method })
   entry.failAction = failAction
   entry.muteMinutes = muteMinutes
-  // 新人入群直接禁言 30 天（按钮方式配套；验证通过自动解禁）
+  // 按钮验证用「指令按钮」：点击后客户端自动发送 @机器人 + 数字，需要成员能发言，
+  // 所以按钮方式下不执行入群直接禁言 30 天（被禁言发不出消息，点按钮也没用）。
   if (method === 'button' && rule.muteOnJoin === 'mute30d') {
-    try {
-      await muteMemberWithFallback({ accountId, bot, groupOpenid, memberOpenid, minutes: 30 * 24 * 60 })
-      entry.mutedOnJoin = true
-      entry.muteExpiresAt = Date.now() + 30 * 24 * 60 * 60_000
-      logEntry({
-        accountId, accountName: bot.name, groupOpenid, memberOpenid,
-        text: `${memberName || memberOpenid} 入群后已直接禁言 30 天（验证通过自动解禁）`, level: 'info', kind: 'join-verify',
-      })
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error)
-      logger.warn(`入群直接禁言 30 天失败：${detail}`)
-      logEntry({
-        accountId, accountName: bot.name, groupOpenid, memberOpenid,
-        text: `${memberName || memberOpenid} 入群直接禁言 30 天失败：${detail}`, level: 'warn', kind: 'join-verify',
-      })
-    }
+    logEntry({
+      accountId, accountName: bot.name, groupOpenid, memberOpenid,
+      text: `${memberName || memberOpenid} 本次使用按钮验证（点击自动发送数字），不执行入群直接禁言 30 天；要入群禁言需等平台开通互动回调按钮`,
+      level: 'info', kind: 'join-verify',
+    })
   }
   if (method === 'button') {
     try {
-      const buttonText = `欢迎 ${memberName || '新成员'} 进群！请在 ${effectiveMinutes} 分钟内点击下方与图片里 6 位验证码相同的数字按钮完成验证（不用发消息）；如果按钮点不了，请 @我 回复图片里的 6 位验证码。答错 2 次会被${failAction === 'mute' ? `禁言 ${muteMinutes} 分钟` : '移出'}。`
+      const buttonText = `欢迎 ${memberName || '新成员'} 进群！请在 ${effectiveMinutes} 分钟内点击下方与图片里 6 位验证码相同的数字按钮（点一下会自动发送验证码，不用手动输入）；也可以直接 @我 回复图片里的 6 位验证码。答错 2 次会被${failAction === 'mute' ? `禁言 ${muteMinutes} 分钟` : '移出'}。`
       const markdown = `![验证码 #320px #128px](${verifyImageUrl(entry.id)})\n\n<qqbot-at-user id="${memberOpenid}"/> ${buttonText}`
       await adapter.sendGroupKeyboard(groupOpenid, { markdown, keyboard: verifyKeyboard(entry.options) })
       entry.sent = true
@@ -1384,8 +1380,6 @@ async function tryVerifyCode({ accountId, bot, groupOpenid, data, text }) {
     broadcast()
     return true
   }
-  // 按钮验证方式：成员发别的消息不算失败（不撤回、不记错），静默拦下等 TA 点按钮
-  if (entry.method === 'button') return true
   entry.failures += 1
   if (entry.failures >= VERIFY_MAX_FAIL) {
     verifications.delete(entry.id)
