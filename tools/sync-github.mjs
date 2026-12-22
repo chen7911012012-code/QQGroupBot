@@ -47,6 +47,11 @@ const HEADERS = {
 }
 const API = `https://api.github.com/repos/${OWNER}/${REPO}/contents`
 
+/** 带超时的 fetch：避免某个请求卡住导致整个同步一直挂着。 */
+function fetchWithTimeout(url, options = {}, timeoutMs = 60_000) {
+  return fetch(url, { ...options, signal: AbortSignal.timeout(timeoutMs) })
+}
+
 function blobSha(buffer) {
   return createHash('sha1').update(`blob ${buffer.length}\0`).update(buffer).digest('hex')
 }
@@ -68,12 +73,12 @@ function collect(dir, base = '') {
 }
 
 async function existsRepo() {
-  const response = await fetch(`https://api.github.com/repos/${OWNER}/${REPO}`, { headers: HEADERS })
+  const response = await fetchWithTimeout(`https://api.github.com/repos/${OWNER}/${REPO}`, { headers: HEADERS })
   return response.status === 200
 }
 
 async function createRepo() {
-  const response = await fetch('https://api.github.com/user/repos', {
+  const response = await fetchWithTimeout('https://api.github.com/user/repos', {
     method: 'POST',
     headers: { ...HEADERS, 'content-type': 'application/json' },
     body: JSON.stringify({
@@ -93,7 +98,13 @@ async function createRepo() {
 
 async function syncFile(relative, buffer) {
   const url = `${API}/${relative.split('/').map(encodeURIComponent).join('/')}`
-  const existing = await fetch(url, { headers: HEADERS })
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  let existing = await fetchWithTimeout(url, { headers: HEADERS })
+  // GitHub 二级限流会返回 403/429：等一会儿再试一次
+  if (existing.status === 403 || existing.status === 429) {
+    await wait(20_000)
+    existing = await fetchWithTimeout(url, { headers: HEADERS })
+  }
   let sha = ''
   if (existing.ok) {
     const data = await existing.json()
@@ -102,7 +113,7 @@ async function syncFile(relative, buffer) {
   } else if (existing.status !== 404) {
     throw new Error(`读取 ${relative} 失败：HTTP ${existing.status}`)
   }
-  const response = await fetch(url, {
+  const put = () => fetchWithTimeout(url, {
     method: 'PUT',
     headers: { ...HEADERS, 'content-type': 'application/json' },
     body: JSON.stringify({
@@ -111,7 +122,12 @@ async function syncFile(relative, buffer) {
       ...(sha ? { sha } : {}),
       branch: BRANCH,
     }),
-  })
+  }, 120_000)
+  let response = await put()
+  if (response.status === 403 || response.status === 429) {
+    await wait(20_000)
+    response = await put()
+  }
   if (!response.ok) {
     const text = await response.text()
     throw new Error(`提交 ${relative} 失败：HTTP ${response.status} ${text.slice(0, 160)}`)
@@ -120,13 +136,16 @@ async function syncFile(relative, buffer) {
 }
 
 async function main() {
+  console.log(`检查仓库 ${OWNER}/${REPO}…`)
   if (!await existsRepo()) await createRepo()
+  console.log('仓库就绪')
   // 等自动初始化的 main 分支就绪
   await new Promise((resolve) => setTimeout(resolve, 2000))
 
   const targets = []
   // 应用本体
   for (const rel of collect(ROOT)) targets.push({ rel, abs: join(ROOT, rel) })
+  console.log(`应用文件 ${targets.length} 个`)
   // 安装器源码和构建脚本（不带 dist / build / payload）
   if (existsSync(SETUP_ROOT)) {
     for (const rel of collect(SETUP_ROOT)) {
@@ -138,7 +157,10 @@ async function main() {
 
   let changed = 0
   let failed = 0
+  console.log(`开始同步 ${targets.length} 个文件…`)
   for (const { rel, abs: absolute } of targets) {
+    // 每个文件之间留一点间隔，避免触发 GitHub 二级限流（一次同步 200+ 文件）
+    await new Promise((resolve) => setTimeout(resolve, 300))
     if (!existsSync(absolute) || !statSync(absolute).isFile()) continue
     try {
       const result = await syncFile(rel, readFileSync(absolute))
@@ -182,11 +204,11 @@ async function uploadRelease(version, exePath, assetName) {
   }
   // 找已有 Release
   let release = null
-  const existing = await fetch(`https://api.github.com/repos/${OWNER}/${REPO}/releases/tags/${tag}`, { headers: HEADERS })
+  const existing = await fetchWithTimeout(`https://api.github.com/repos/${OWNER}/${REPO}/releases/tags/${tag}`, { headers: HEADERS })
   if (existing.ok) {
     release = await existing.json()
   } else {
-    const created = await fetch(`https://api.github.com/repos/${OWNER}/${REPO}/releases`, {
+    const created = await fetchWithTimeout(`https://api.github.com/repos/${OWNER}/${REPO}/releases`, {
       method: 'POST',
       headers: { ...HEADERS, 'content-type': 'application/json' },
       body: JSON.stringify(releaseBody),
@@ -210,7 +232,7 @@ async function uploadRelease(version, exePath, assetName) {
       return
     }
     for (const item of sameName) {
-      const del = await fetch(`https://api.github.com/repos/${OWNER}/${REPO}/releases/assets/${item.id}`, {
+      const del = await fetchWithTimeout(`https://api.github.com/repos/${OWNER}/${REPO}/releases/assets/${item.id}`, {
         method: 'DELETE',
         headers: HEADERS,
       })
@@ -218,11 +240,11 @@ async function uploadRelease(version, exePath, assetName) {
     }
   }
   console.log(`  上传安装包 ${assetName}（${(buffer.length / 1024 / 1024).toFixed(1)} MB）…`)
-  const response = await fetch(`${uploadUrl}?name=${encodeURIComponent(assetName)}`, {
+  const response = await fetchWithTimeout(`${uploadUrl}?name=${encodeURIComponent(assetName)}`, {
     method: 'POST',
     headers: { ...HEADERS, 'content-type': 'application/octet-stream' },
     body: buffer,
-  })
+  }, 300_000)
   if (!response.ok) {
     const text = await response.text()
     throw new Error(`上传安装包失败：HTTP ${response.status} ${text.slice(0, 160)}`)
