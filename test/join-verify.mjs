@@ -210,7 +210,7 @@ emitMessage('V-PASS', '123')
 await later(200)
 check('回错的数字只记失败、不禁言', !muteCalls.some((call) => call.member === 'V-PASS'),
   JSON.stringify(muteCalls))
-check('回错后提示还能错几次', sentTexts.some((text) => text.includes('验证码不对')),
+check('回错后提示还能错几次', sentTexts.some((text) => text.includes('验证失败，你还剩一次机会')),
   JSON.stringify(sentTexts.slice(-3)))
 
 // 5. 群里全员禁言期间入群：先不验证、不建倒计时；禁言结束后第一条消息触发验证（5 分钟）
