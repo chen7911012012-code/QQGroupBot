@@ -165,7 +165,7 @@ const wrong = options.find((option) => option.correct !== true)
 const beforeWrong = messages.length
 emitGroupMessage('BTN-USER-1', wrong?.code ?? '000000')
 await later(400)
-const wrongSent = messages.slice(beforeWrong).some((item) => String(item.body?.content ?? item.body?.markdown?.content ?? '').includes('验证码不对'))
+const wrongSent = messages.slice(beforeWrong).some((item) => String(item.body?.content ?? item.body?.markdown?.content ?? '').includes('验证失败，你还剩一次机会'))
 const afterWrongState = await getState()
 const afterWrongEntry = (afterWrongState.joinVerifications || []).find((item) => item.memberOpenid === 'BTN-USER-1')
 check('点错一次只记失败、不踢人', wrongSent && afterWrongEntry?.failures === 1 && kickCalls.length === 0,
