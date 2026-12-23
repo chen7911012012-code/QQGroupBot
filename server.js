@@ -307,7 +307,7 @@ async function searchBingCheckinCandidates(queries, keywords = []) {
           const hay = `${data?.t ?? ''} ${data?.purl ?? ''} ${data?.desc ?? ''} ${raw}`.toLowerCase()
           if (!keywords.some((keyword) => hay.includes(String(keyword).toLowerCase()))) continue
         }
-        found.set(raw, { url: raw })
+        found.set(raw, { url: raw, title: String(data?.t ?? ''), desc: String(data?.desc ?? '') })
       } catch { /* 这条解析不了就跳过 */ }
     }
     if (found.size === 0) {
@@ -456,6 +456,7 @@ async function fetchOnlineCheckinImage(category, usedHashes = new Set()) {
         categoryName: category.name,
         categoryEmoji: category.emoji,
         onlineHash: hash,
+        imageLabel: checkinContentLabel(`${candidate?.title ?? ''} ${candidate?.desc ?? ''}`),
         poolFile: '',
       }
     }
@@ -469,6 +470,79 @@ async function fetchOnlineCheckinImage(category, usedHashes = new Set()) {
     if (found !== null) return found
   }
   return null
+}
+
+/** 从搜索结果标题 / 描述（或精选池文件名）里提炼「这张图具体是什么」的中文小标签。 */
+const CHECKIN_LABEL_RULES = [
+  [/\bcupcakes?\b|纸杯蛋糕/i, '纸杯蛋糕'],
+  [/\bcakes?\b|蛋糕/i, '蛋糕'],
+  [/\bmacarons?\b|马卡龙/i, '马卡龙'],
+  [/\bdonuts?\b|\bdoughnuts?\b|甜甜圈/i, '甜甜圈'],
+  [/\bcookies?\b|饼干/i, '饼干'],
+  [/\bpuddings?\b|布丁/i, '布丁'],
+  [/\bice\s*cream\b|冰淇淋/i, '冰淇淋'],
+  [/\bchocolate\b|巧克力/i, '巧克力'],
+  [/\bstrawberr(?:y|ies)\b|草莓/i, '草莓'],
+  [/\bcherr(?:y|ies)\b|樱桃/i, '樱桃'],
+  [/\bmatcha\b|抹茶/i, '抹茶'],
+  [/\b(?:coffee|latte|espresso|cappuccino)\b|咖啡/i, '咖啡'],
+  [/\b(?:ramen|noodles?)\b|拉面|面条/i, '面'],
+  [/\bsushi\b|寿司/i, '寿司'],
+  [/\bpizza\b|披萨/i, '披萨'],
+  [/\bburgers?\b|汉堡/i, '汉堡'],
+  [/\b(?:cats?|kittens?)\b|猫/i, '猫'],
+  [/\b(?:dogs?|pupp(?:y|ies))\b|狗/i, '狗'],
+  [/\b(?:rabbits?|bunn(?:y|ies))\b|兔/i, '兔子'],
+  [/\bhamsters?\b|仓鼠/i, '仓鼠'],
+  [/\bbirds?\b|鸟/i, '鸟'],
+  [/\bwhales?\b|鲸/i, '鲸鱼'],
+  [/\bbutterfl(?:y|ies)\b|蝴蝶/i, '蝴蝶'],
+  [/\bflowers?\b|\bblossoms?\b|\bsakura\b|花/i, '花'],
+  [/\bforests?\b|\bwoods\b|森林/i, '森林'],
+  [/\bmountains?\b|山/i, '山'],
+  [/\blakes?\b|湖/i, '湖'],
+  [/\bwaterfalls?\b|瀑布/i, '瀑布'],
+  [/\brivers?\b|河/i, '河'],
+  [/\b(?:ocean|beach|beaches|waves?|seas?)\b|海边|大海/i, '海'],
+  [/\b(?:sunset|sunrise|dusk)s?\b|晚霞|日落/i, '日落'],
+  [/\b(?:starry|galaxy|galaxies)\b|\bmilky\s*way\b|\bnight\s*sky\b|星空|银河/i, '星空'],
+  [/\b(?:snow|snowy|winter)\b|雪/i, '雪'],
+  [/\brain(?:y|s)?\b|雨/i, '雨'],
+  [/\b(?:city|cities|skyline|urban|downtown)\b|城市/i, '城市'],
+  [/\b(?:cyberpunk|neon)\b|赛博/i, '赛博朋克'],
+  [/\b(?:robots?|mecha)\b|机甲/i, '机甲'],
+  [/\bpixel\b|像素/i, '像素'],
+  [/\bwatercolou?r\b|水彩/i, '水彩'],
+  [/\b(?:chinese|ink|oriental)\b|古风|水墨|国风/i, '国风'],
+  [/\b(?:autumn|maple|fall)\b|秋/i, '秋叶'],
+  [/\b(?:plants?|leaf|leaves|succulent)\b|植物/i, '植物'],
+  [/\b(?:retro|vintage|vaporwave|synthwave)\b|复古/i, '复古'],
+  [/\b(?:aurora|northern\s*lights)\b|极光/i, '极光'],
+  [/\bmoon\b|月亮/i, '月亮'],
+  [/\bcastles?\b|城堡/i, '城堡'],
+  [/\b(?:houses?|cabins?|cottages?)\b|小屋/i, '小屋'],
+  [/\bbridges?\b|桥/i, '桥'],
+  [/\b(?:roads?|streets?)\b|街/i, '街道'],
+  [/\bcars?\b|汽车/i, '汽车'],
+  [/\btrains?\b|火车/i, '火车'],
+  [/\b(?:games?|gaming|gamer)\b|游戏/i, '游戏'],
+]
+function checkinContentLabel(text) {
+  const hay = String(text ?? '').toLowerCase()
+  if (hay.length === 0) return ''
+  const labels = []
+  for (const [pattern, label] of CHECKIN_LABEL_RULES) {
+    if (labels.includes(label)) continue
+    if (pattern.test(hay)) labels.push(label)
+    if (labels.length >= 2) break
+  }
+  return labels.join(' · ')
+}
+/** 精选池文件名 `64-美食-草莓塔.jpg` → 内容标签 `草莓塔`。 */
+function poolCheckinLabel(file) {
+  const base = String(file ?? '').replace(/\.[a-z0-9]+$/i, '')
+  const parts = base.split('-').filter(Boolean)
+  return parts.length > 2 ? parts.slice(2).join('-') : ''
 }
 
 const logger = {
@@ -2333,6 +2407,7 @@ function pickCheckinFromPool(usedFiles, categoryId = 'anime') {
     categoryName: picked.categoryName,
     categoryEmoji: picked.categoryEmoji,
     poolFile: picked.file,
+    imageLabel: poolCheckinLabel(picked.file),
   }
 }
 
@@ -2439,11 +2514,14 @@ async function tryCheckIn({ accountId, bot, groupOpenid, data, text, passive = {
   record.category = String(picture?.category ?? '')
   record.categoryName = String(picture?.categoryName ?? '')
   record.categoryEmoji = String(picture?.categoryEmoji ?? '')
+  record.imageLabel = String(picture?.imageLabel ?? '')
+  const imageLabel = String(picture?.imageLabel ?? '').trim()
+  const labelSuffix = imageLabel.length > 0 && imageLabel !== String(picture?.categoryName ?? '') ? ` · ${imageLabel}` : ''
 
   const bodyLines = [
     `✅ 签到成功，今日 +${gain} 积分`,
     `累计 ${record.points} 积分 · 第 ${record.days} 天`,
-    picture?.character ? `这次配的是：${picture.character}` : picture?.categoryName ? `${picture.categoryEmoji || '🖼'} 今日${picture.categoryName}` : '',
+    picture?.character ? `这次配的是：${picture.character}` : picture?.categoryName ? `${picture.categoryEmoji || '🖼'} 今日${picture.categoryName}${labelSuffix}` : '',
     `今日祝语：${checkinBlessing(dayKey)}`,
   ].filter(Boolean)
 
