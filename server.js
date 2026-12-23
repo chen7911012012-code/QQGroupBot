@@ -45,36 +45,156 @@ const CHECKIN_POOL_DIR = join(APP_DIR, 'assets', 'checkin-pool')
  * 每次签到按权重随机抽一个类型，同一个人避开上次用过的类型。
  */
 const CHECKIN_CATEGORIES = [
-  { id: 'anime', name: '二次元', emoji: '🎴', weight: 20, queries: ['二次元 插画 壁纸 竖屏 高清', 'anime girl wallpaper vertical', 'pixiv 二次元 少女 立绘'] },
-  { id: 'scenery', name: '风景', emoji: '🌿', weight: 5, queries: ['风景 壁纸 竖屏 高清 治愈', '自然风景 摄影 竖屏 壁纸'] },
-  { id: 'cat', name: '猫猫', emoji: '🐱', weight: 5, queries: ['可爱猫咪 高清 壁纸 竖屏', 'cat wallpaper portrait hd'] },
-  { id: 'food', name: '美食', emoji: '🍰', weight: 5, queries: ['美食 摄影 高清 竖屏', '甜品 蛋糕 摄影 竖屏 高清'] },
-  { id: 'illustration', name: '插画', emoji: '🎨', weight: 5, queries: ['治愈系插画 壁纸 高清', 'cozy illustration wallpaper'] },
-  { id: 'dog', name: '狗狗', emoji: '🐶', weight: 5, queries: ['可爱狗狗 高清 壁纸 竖屏', 'puppy wallpaper portrait hd'] },
-  { id: 'night', name: '星空', emoji: '🌌', weight: 5, queries: ['星空 银河 夜景 壁纸 竖屏 高清', 'starry night sky wallpaper vertical'] },
-  { id: 'ocean', name: '海边', emoji: '🌊', weight: 5, queries: ['海边 风景 壁纸 竖屏 高清', 'ocean beach wallpaper vertical hd'] },
-  { id: 'flower', name: '花海', emoji: '🌸', weight: 5, queries: ['樱花 花海 壁纸 竖屏 高清', 'flowers spring wallpaper vertical'] },
-  { id: 'city', name: '城市', emoji: '🌆', weight: 5, queries: ['城市 夜景 壁纸 竖屏 高清', 'city skyline wallpaper vertical'] },
-  { id: 'game', name: '游戏', emoji: '🎮', weight: 5, queries: ['游戏 壁纸 竖屏 高清 角色', 'game art wallpaper vertical'] },
-  { id: 'guofeng', name: '国风', emoji: '🏮', weight: 5, queries: ['水墨 山水 画 壁纸 竖屏 高清', '古风 国风 插画 壁纸 竖屏'] },
-  { id: 'watercolor', name: '水彩', emoji: '🖌', weight: 5, queries: ['水彩 风景 插画 壁纸 竖屏', 'watercolor painting wallpaper vertical'] },
-  { id: 'pixel', name: '像素', emoji: '👾', weight: 5, queries: ['像素 风 壁纸 竖屏 高清', 'pixel art wallpaper vertical'] },
-  { id: 'cute', name: '萌宠', emoji: '🐹', weight: 5, queries: ['仓鼠 兔子 萌宠 壁纸 竖屏 高清', 'cute rabbit hamster wallpaper vertical'] },
-  { id: 'snow', name: '雪景', emoji: '❄️', weight: 5, queries: ['雪景 壁纸 竖屏 高清', 'winter snow wallpaper vertical'] },
-  { id: 'forest', name: '森林', emoji: '🌲', weight: 5, queries: ['森林 晨雾 壁纸 竖屏 高清', 'forest wallpaper vertical'] },
-  { id: 'sunset', name: '日落', emoji: '🌅', weight: 5, queries: ['日落 晚霞 壁纸 竖屏 高清', 'sunset sky wallpaper vertical'] },
-  { id: 'rain', name: '雨天', emoji: '🌧', weight: 5, queries: ['雨天 街景 壁纸 竖屏 高清', 'rainy day aesthetic wallpaper'] },
-  { id: 'coffee', name: '咖啡', emoji: '☕', weight: 5, queries: ['咖啡 拉花 壁纸 竖屏 高清', 'coffee aesthetic wallpaper vertical'] },
-  { id: 'dessert', name: '甜品', emoji: '🍮', weight: 5, queries: ['甜品 蛋糕 壁纸 竖屏 高清', 'dessert wallpaper vertical'] },
-  { id: 'whale', name: '海洋', emoji: '🐋', weight: 5, queries: ['鲸鱼 海底 壁纸 竖屏 高清', 'whale underwater wallpaper vertical'] },
-  { id: 'bird', name: '飞鸟', emoji: '🐦', weight: 5, queries: ['飞鸟 壁纸 竖屏 高清', 'bird photography wallpaper vertical'] },
-  { id: 'butterfly', name: '蝴蝶', emoji: '🦋', weight: 5, queries: ['蝴蝶 壁纸 竖屏 高清', 'butterfly wallpaper vertical'] },
-  { id: 'mecha', name: '机甲', emoji: '🤖', weight: 5, queries: ['机甲 壁纸 竖屏 高清', 'mecha wallpaper vertical'] },
-  { id: 'cyberpunk', name: '赛博', emoji: '🌃', weight: 5, queries: ['赛博朋克 城市 壁纸 竖屏 高清', 'cyberpunk city wallpaper vertical'] },
-  { id: 'aurora', name: '极光', emoji: '🌠', weight: 5, queries: ['极光 夜空 壁纸 竖屏 高清', 'aurora borealis wallpaper vertical'] },
-  { id: 'autumn', name: '秋天', emoji: '🍁', weight: 5, queries: ['秋天 枫叶 壁纸 竖屏 高清', 'autumn leaves wallpaper vertical'] },
-  { id: 'plant', name: '植物', emoji: '🪴', weight: 5, queries: ['多肉 植物 壁纸 竖屏 高清', 'plants aesthetic wallpaper vertical'] },
-  { id: 'retro', name: '复古', emoji: '📼', weight: 5, queries: ['复古 海报 壁纸 竖屏 高清', 'retro aesthetic wallpaper vertical'] },
+  {
+    id: 'anime', name: '二次元', emoji: '🎴', weight: 20,
+    queries: ['anime girl wallpaper vertical', 'anime wallpaper phone 4k'],
+    keywords: ['anime', 'manga', '二次元', '动漫', '插画', 'illustration'],
+  },
+  {
+    id: 'scenery', name: '风景', emoji: '🌿', weight: 5,
+    queries: ['scenery wallpaper vertical', 'nature landscape wallpaper phone', '风景 壁纸 高清'],
+    keywords: ['scenery', 'landscape', 'nature', 'mountain', 'lake', '风景', '山水', '自然'],
+  },
+  {
+    id: 'cat', name: '猫猫', emoji: '🐱', weight: 5,
+    queries: ['cute cat wallpaper vertical', 'kitten wallpaper phone hd'],
+    keywords: ['cat', 'kitten', '猫'],
+  },
+  {
+    id: 'food', name: '美食', emoji: '🍰', weight: 5,
+    queries: ['food wallpaper vertical', 'delicious food photography vertical'],
+    keywords: ['food', 'meal', 'dish', 'cuisine', '美食', '食物', '料理'],
+  },
+  {
+    id: 'illustration', name: '插画', emoji: '🎨', weight: 5,
+    queries: ['cozy illustration wallpaper vertical', 'digital art illustration phone wallpaper'],
+    keywords: ['illustration', 'art', 'drawing', '插画', '手绘', '绘画'],
+  },
+  {
+    id: 'dog', name: '狗狗', emoji: '🐶', weight: 5,
+    queries: ['cute dog wallpaper vertical', 'puppy wallpaper phone hd'],
+    keywords: ['dog', 'puppy', '狗'],
+  },
+  {
+    id: 'night', name: '星空', emoji: '🌌', weight: 5,
+    queries: ['starry night sky wallpaper vertical', 'galaxy night wallpaper phone'],
+    keywords: ['starry', 'night sky', 'galaxy', 'milky way', 'stars', '星空', '银河', '夜空'],
+  },
+  {
+    id: 'ocean', name: '海边', emoji: '🌊', weight: 5,
+    queries: ['ocean beach wallpaper vertical', 'sea waves wallpaper phone'],
+    keywords: ['ocean', 'beach', 'sea', 'wave', 'coast', '海边', '大海', '海滩'],
+  },
+  {
+    id: 'flower', name: '花海', emoji: '🌸', weight: 5,
+    queries: ['flower wallpaper vertical', 'sakura flower wallpaper phone'],
+    keywords: ['flower', 'blossom', 'sakura', 'rose', '花', '樱花'],
+  },
+  {
+    id: 'city', name: '城市', emoji: '🌆', weight: 5,
+    queries: ['city skyline wallpaper vertical', 'city night wallpaper vertical'],
+    keywords: ['city', 'skyline', 'urban', 'street', '城市', '都市', '街景'],
+  },
+  {
+    id: 'game', name: '游戏', emoji: '🎮', weight: 5,
+    queries: ['game art wallpaper vertical', 'gaming phone wallpaper hd'],
+    keywords: ['game', 'gaming', 'gamer', '游戏', '电竞'],
+  },
+  {
+    id: 'guofeng', name: '国风', emoji: '🏮', weight: 5,
+    queries: ['chinese ink painting wallpaper vertical', 'chinese ancient style illustration wallpaper'],
+    keywords: ['chinese', 'ink', 'painting', 'ancient', 'oriental', '国风', '古风', '水墨', '汉服'],
+  },
+  {
+    id: 'watercolor', name: '水彩', emoji: '🖌', weight: 5,
+    queries: ['watercolor painting wallpaper vertical', 'watercolor landscape phone wallpaper'],
+    keywords: ['watercolor', 'watercolour', 'painting', '水彩'],
+  },
+  {
+    id: 'pixel', name: '像素', emoji: '👾', weight: 5,
+    queries: ['pixel art wallpaper vertical', 'pixel art phone wallpaper'],
+    keywords: ['pixel', '像素'],
+  },
+  {
+    id: 'cute', name: '萌宠', emoji: '🐹', weight: 5,
+    queries: ['cute hamster wallpaper vertical', 'cute rabbit wallpaper phone'],
+    keywords: ['hamster', 'rabbit', 'bunny', 'cute', 'pet', '仓鼠', '兔子', '萌宠'],
+  },
+  {
+    id: 'snow', name: '雪景', emoji: '❄️', weight: 5,
+    queries: ['snow winter wallpaper vertical', 'snowy landscape wallpaper phone'],
+    keywords: ['snow', 'winter', 'snowy', 'ice', '雪', '冬'],
+  },
+  {
+    id: 'forest', name: '森林', emoji: '🌲', weight: 5,
+    queries: ['forest wallpaper vertical', 'misty forest wallpaper phone'],
+    keywords: ['forest', 'woods', 'trees', '森林', '树林'],
+  },
+  {
+    id: 'sunset', name: '日落', emoji: '🌅', weight: 5,
+    queries: ['sunset sky wallpaper vertical', 'sunset beach wallpaper phone'],
+    keywords: ['sunset', 'sunrise', 'dusk', 'sun', '日落', '晚霞', '夕阳'],
+  },
+  {
+    id: 'rain', name: '雨天', emoji: '🌧', weight: 5,
+    queries: ['rainy day wallpaper vertical', 'rain street wallpaper phone'],
+    keywords: ['rain', 'rainy', 'umbrella', '雨'],
+  },
+  {
+    id: 'coffee', name: '咖啡', emoji: '☕', weight: 5,
+    queries: ['coffee wallpaper vertical', 'coffee cup wallpaper phone'],
+    keywords: ['coffee', 'latte', 'cafe', 'espresso', '咖啡'],
+  },
+  {
+    id: 'dessert', name: '甜品', emoji: '🍮', weight: 5,
+    queries: ['dessert wallpaper vertical', 'cake wallpaper vertical hd'],
+    keywords: ['dessert', 'cake', 'sweet', 'pastry', 'macaron', 'cupcake', '甜品', '蛋糕', '甜点'],
+  },
+  {
+    id: 'whale', name: '海洋', emoji: '🐋', weight: 5,
+    queries: ['whale underwater wallpaper vertical', 'whale ocean wallpaper phone'],
+    keywords: ['whale', 'ocean', 'underwater', 'sea', '鲸', '海洋', '海底'],
+  },
+  {
+    id: 'bird', name: '飞鸟', emoji: '🐦', weight: 5,
+    queries: ['bird photography wallpaper vertical', 'bird wallpaper phone'],
+    keywords: ['bird', 'birds', '鸟', '飞鸟'],
+  },
+  {
+    id: 'butterfly', name: '蝴蝶', emoji: '🦋', weight: 5,
+    queries: ['butterfly wallpaper vertical', 'butterfly phone wallpaper'],
+    keywords: ['butterfly', 'butterflies', '蝴蝶'],
+  },
+  {
+    id: 'mecha', name: '机甲', emoji: '🤖', weight: 5,
+    queries: ['mecha wallpaper vertical', 'mecha robot phone wallpaper'],
+    keywords: ['mecha', 'robot', 'gundam', '机甲', '机器人'],
+  },
+  {
+    id: 'cyberpunk', name: '赛博', emoji: '🌃', weight: 5,
+    queries: ['cyberpunk city wallpaper vertical', 'cyberpunk phone wallpaper'],
+    keywords: ['cyberpunk', 'neon', 'sci-fi', 'futuristic', '赛博', '霓虹'],
+  },
+  {
+    id: 'aurora', name: '极光', emoji: '🌠', weight: 5,
+    queries: ['aurora borealis wallpaper vertical', 'northern lights wallpaper phone'],
+    keywords: ['aurora', 'northern lights', 'polar', '极光'],
+  },
+  {
+    id: 'autumn', name: '秋天', emoji: '🍁', weight: 5,
+    queries: ['autumn leaves wallpaper vertical', 'autumn forest wallpaper phone'],
+    keywords: ['autumn', 'fall', 'maple', 'leaves', '秋', '枫叶'],
+  },
+  {
+    id: 'plant', name: '植物', emoji: '🪴', weight: 5,
+    queries: ['plant wallpaper vertical', 'green plants wallpaper phone'],
+    keywords: ['plant', 'plants', 'leaf', 'botanical', 'succulent', '植物', '绿植', '多肉'],
+  },
+  {
+    id: 'retro', name: '复古', emoji: '📼', weight: 5,
+    queries: ['retro aesthetic wallpaper vertical', 'vaporwave wallpaper phone'],
+    keywords: ['retro', 'vintage', 'vaporwave', 'synthwave', '复古'],
+  },
 ]
 const CHECKIN_CATEGORY_BY_ID = new Map(CHECKIN_CATEGORIES.map((category) => [category.id, category]))
 function resolveCheckinCategory(avoid = '') {
@@ -158,8 +278,8 @@ function readImageSizeFromBuffer(buffer) {
   return null
 }
 
-/** Bing 图片搜索：按分类关键词 + 随机页取候选直链。 */
-async function searchBingCheckinCandidates(queries) {
+/** Bing 图片搜索：按分类关键词 + 随机页取候选直链，标题/来源页/描述必须能看出属于这个分类。 */
+async function searchBingCheckinCandidates(queries, keywords = []) {
   const list = Array.isArray(queries) && queries.length > 0 ? queries : []
   if (list.length === 0) return []
   const query = list[Math.floor(Math.random() * list.length)]
@@ -172,18 +292,37 @@ async function searchBingCheckinCandidates(queries) {
     })
     if (!response.ok) return []
     const html = await response.text()
-    const found = []
-    for (const match of html.matchAll(/murl(?:&quot;|")\s*:\s*(?:&quot;|")([^"&]+)/g)) {
-      const raw = match[1].replace(/\\\//g, '/').replace(/\\u0026/g, '&')
-      if (!/^https?:\/\//i.test(raw) || found.includes(raw)) continue
+    const decode = (text) => String(text ?? '')
+      .replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+    const found = new Map()
+    for (const match of html.matchAll(/\bm="([^"]+)"/g)) {
       try {
+        const data = JSON.parse(decode(match[1]))
+        const raw = String(data?.murl ?? '').replace(/\\\//g, '/').replace(/\\u0026/g, '&')
+        if (!/^https?:\/\//i.test(raw) || found.has(raw)) continue
         const host = new URL(raw).hostname.toLowerCase()
         if (CHECKIN_STOCK_HOSTS.some((blocked) => host.includes(blocked))) continue
-      } catch { continue }
-      if (/\.svg(\?|$)/i.test(raw)) continue
-      found.push(raw)
+        if (/\.svg(\?|$)/i.test(raw)) continue
+        if (keywords.length > 0) {
+          const hay = `${data?.t ?? ''} ${data?.purl ?? ''} ${data?.desc ?? ''} ${raw}`.toLowerCase()
+          if (!keywords.some((keyword) => hay.includes(String(keyword).toLowerCase()))) continue
+        }
+        found.set(raw, { url: raw })
+      } catch { /* 这条解析不了就跳过 */ }
     }
-    return found.map((item) => ({ url: item }))
+    if (found.size === 0) {
+      for (const match of html.matchAll(/murl(?:&quot;|")\s*:\s*(?:&quot;|")([^"&]+)/g)) {
+        const raw = match[1].replace(/\\\//g, '/').replace(/\\u0026/g, '&')
+        if (!/^https?:\/\//i.test(raw) || found.has(raw)) continue
+        try {
+          const host = new URL(raw).hostname.toLowerCase()
+          if (CHECKIN_STOCK_HOSTS.some((blocked) => host.includes(blocked))) continue
+        } catch { continue }
+        if (/\.svg(\?|$)/i.test(raw)) continue
+        found.set(raw, { url: raw })
+      }
+    }
+    return [...found.values()]
   } catch {
     return []
   }
@@ -206,7 +345,7 @@ async function downloadCheckinImage(url) {
     if (buffer.length < 30000 || buffer.length > 9_000_000) return null
     const size = readImageSizeFromBuffer(buffer)
     if (size === null || size.width <= 0 || size.height <= 0) return null
-    if (Math.min(size.width, size.height) < 800) return null
+    if (Math.min(size.width, size.height) < 650) return null
     const ratio = size.height / size.width
     if (ratio < 0.6 || ratio > 2.6) return null
     return { buffer, width: size.width, height: size.height, contentType: type || 'image/jpeg' }
@@ -250,7 +389,8 @@ function saveCheckinOnlineImage(image) {
 
 /**
  * 联网找一张没用过的签到图（每次签到都去网上取新图）。
- * 顺序：分类专用 API（猫/狗）→ Bing 分类关键词 → 二次元 nekos.best → Picsum 随机图兜底。
+ * 顺序：分类专用 API（猫/狗）→ Bing 分类关键词（标题/来源页要能看出属于该分类）→ 二次元 nekos.best。
+ * 找不到就返回 null，由上层回退到「同分类的精选池」，不会拿不相干的图冒充这个类型。
  */
 async function fetchOnlineCheckinImage(category, usedHashes = new Set()) {
   const groups = []
@@ -276,7 +416,6 @@ async function fetchOnlineCheckinImage(category, usedHashes = new Set()) {
       }
     } catch { /* 换下一个图源 */ }
   }
-  try { groups.push(await searchBingCheckinCandidates(category.queries ?? [])) } catch { /* 换下一个图源 */ }
   if (category.id === 'anime') {
     try {
       const response = await fetch('https://nekos.best/api/v2/neko?amount=20', {
@@ -286,6 +425,13 @@ async function fetchOnlineCheckinImage(category, usedHashes = new Set()) {
         const data = await response.json().catch(() => null)
         if (Array.isArray(data?.results)) groups.push(data.results.map((item) => ({ url: String(item?.url ?? '') })))
       }
+    } catch { /* 换下一个图源 */ }
+  }
+  // Bing 按分类关键词找：一次试 2 个不同的关键词
+  const queryList = [...(category.queries ?? [])].sort(() => Math.random() - 0.5).slice(0, 2)
+  for (const query of queryList) {
+    try {
+      groups.push(await searchBingCheckinCandidates([query], category.keywords ?? []))
     } catch { /* 换下一个图源 */ }
   }
   const base = publicPanelBase().replace(/\/+$/, '')
@@ -322,24 +468,6 @@ async function fetchOnlineCheckinImage(category, usedHashes = new Set()) {
     const found = await tryGroup(candidates, 6)
     if (found !== null) return found
   }
-  // Picsum 随机图兜底（不锁分类，但保证是网上新图）
-  try {
-    const page = 1 + Math.floor(Math.random() * 80)
-    const response = await fetch(`https://picsum.photos/v2/list?page=${page}&limit=20`, {
-      headers: { 'user-agent': CHECKIN_UA }, signal: AbortSignal.timeout(8000),
-    })
-    if (response.ok) {
-      const list = await response.json().catch(() => null)
-      if (Array.isArray(list)) {
-        const candidates = list
-          .filter((item) => item?.id !== undefined && item?.id !== null)
-          .map((item) => ({ url: `https://picsum.photos/id/${item.id}/900/1350` }))
-          .sort(() => Math.random() - 0.5)
-        const found = await tryGroup(candidates, 6)
-        if (found !== null) return found
-      }
-    }
-  } catch { /* 忽略 */ }
   return null
 }
 
@@ -994,8 +1122,11 @@ const verifications = new Map()   // id → { code, at, members:Set, groupOpenid
 const VERIFY_TTL_MS = Math.max(1, Number(process.env.QQSTARBOT_VERIFY_TTL_MS) || 2 * 60_000)
 const VERIFY_MAX_FAIL = 2
 
-/** 6 个互不重复的 6 位数字选项：恰好一个是正确验证码，其余随机，最后打乱位置。 */
-function makeVerifyOptions(code) {
+/** 每个群上一次「正确数字按钮」的位置：下次生成不能落在同一个位置。 */
+const lastVerifyCorrectIndex = new Map()
+
+/** 6 个互不重复的 6 位数字选项：恰好一个是正确验证码，其余随机，最后打乱位置；正确位置不与上次重复。 */
+function makeVerifyOptions(code, previousCorrectIndex = -1) {
   const numbers = new Set([String(code)])
   while (numbers.size < 6) {
     let value = ''
@@ -1016,6 +1147,13 @@ function makeVerifyOptions(code) {
     const temp = options[index]
     options[index] = options[swap]
     options[swap] = temp
+  }
+  const correctIndex = options.findIndex((option) => option.correct === true)
+  if (correctIndex === previousCorrectIndex && options.length > 1) {
+    const other = (correctIndex + 1 + Math.floor(Math.random() * (options.length - 1))) % options.length
+    const temp = options[correctIndex]
+    options[correctIndex] = options[other]
+    options[other] = temp
   }
   return options
 }
@@ -1055,6 +1193,12 @@ function startVerification(accountId, groupOpenid, memberOpenid, memberName, rul
   const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
   const code = createCode(6)
   const method = rule.method === 'button' ? 'button' : 'code'
+  const options = method === 'button'
+    ? makeVerifyOptions(code, lastVerifyCorrectIndex.has(groupOpenid) ? lastVerifyCorrectIndex.get(groupOpenid) : -1)
+    : []
+  if (method === 'button') {
+    lastVerifyCorrectIndex.set(groupOpenid, options.findIndex((option) => option.correct === true))
+  }
   const entry = {
     id,
     code,
@@ -1066,8 +1210,8 @@ function startVerification(accountId, groupOpenid, memberOpenid, memberName, rul
     failures: 0,
     sent: false,
     method,
-    // 按钮方式：6 个不重复的 6 位数字，其中一个是正确验证码（位置随机）
-    options: method === 'button' ? makeVerifyOptions(code) : [],
+    // 按钮方式：6 个不重复的 6 位数字，其中一个是正确验证码（位置随机且不与上次重复）
+    options,
     mutedOnJoin: false,
     muteExpiresAt: 0,
     failAction: rule.failAction === 'mute' ? 'mute' : 'kick',
@@ -1410,7 +1554,7 @@ async function tryVerifyCode({ accountId, bot, groupOpenid, data, text }) {
       level: ok ? 'warn' : 'error', kind: 'join-verify',
     })
   } else {
-    await safeSend(bot, groupOpenid, `验证码不对，请再试一次（还可以错 ${VERIFY_MAX_FAIL - entry.failures} 次）。`, 'join-verify')
+    await safeSend(bot, groupOpenid, '验证失败，你还剩一次机会。', 'join-verify')
   }
   persist()
   broadcast()
@@ -1519,9 +1663,7 @@ async function tryVerifyInteraction({ accountId, bot, data, eventId }) {
       level: ok ? 'warn' : 'error', kind: 'join-verify',
     })
   } else {
-    await reply(action === 'mute'
-      ? `数字不对，请再点一次图片里正确的数字按钮（再错 1 次会被禁言 ${minutes} 分钟）。`
-      : `数字不对，请再点一次图片里正确的数字按钮（再错 1 次会被移出群聊）。`)
+    await reply('验证失败，你还剩一次机会。')
     logEntry({
       accountId, accountName: bot.name, groupOpenid, memberOpenid,
       text: `${name} 点错按钮第 ${entry.failures} 次`, level: 'info', kind: 'join-verify',
