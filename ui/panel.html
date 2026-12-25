@@ -825,6 +825,7 @@ function renderJoin() {
       + '<div class="split"></div>'
       + '<div style="font-weight:600;margin-bottom:6px">入群人机验证</div>'
       + '<label class="check"><input type="checkbox" data-jv-en="' + esc(key) + '"' + (jv.enabled ? ' checked' : '') + '> 启用入群人机验证</label>'
+      + '<label class="check" style="margin-top:6px"><input type="checkbox" data-jv-second="' + esc(key) + '"' + (jv.secondEnabled ? ' checked' : '') + '> 启用「人机二次验证」（第一次验证超时后，再点旧按钮会重新发验证码；第二次验证失败直接踢出本群）</label>'
       + publicHint
       + '<div class="row" style="margin-top:8px">'
       + '<label class="muted" style="flex:1 1 220px">验证方式<select data-jv-method="' + esc(key) + '"><option value="code"' + (jvMethod === 'code' ? ' selected' : '') + '>发送数字（原方式）</option><option value="button"' + (jvMethod === 'button' ? ' selected' : '') + '>点击按钮（图片+文字+6个数字按钮）</option></select></label>'
@@ -1306,6 +1307,7 @@ document.addEventListener('click', function (event) {
     var jvFailAction = val('[data-jv-fail="' + jvKey + '"]') === 'mute' ? 'mute' : 'kick';
     var jvMethod = val('[data-jv-method="' + jvKey + '"]') === 'button' ? 'button' : 'code';
     var jvMuteOnJoin = val('[data-jv-mute="' + jvKey + '"]') === 'mute30d' ? 'mute30d' : 'none';
+    var jvSecond = checked('[data-jv-second="' + jvKey + '"]');
     var jvMinutes = Number(val('[data-jv-minutes="' + jvKey + '"]'));
     if (jvMinutes < 1) jvMinutes = 1;
     if (jvMinutes > 43200) jvMinutes = 43200;
@@ -1313,7 +1315,7 @@ document.addEventListener('click', function (event) {
     act(function () {
       return api('/api/group-rule', {
         action: 'save', accountId: jvParts.accountId, groupOpenid: jvParts.groupOpenid,
-        joinVerify: { enabled: jvEnabled, failAction: jvFailAction, muteMinutes: jvMinutes, method: jvMethod, muteOnJoin: jvMuteOnJoin }
+        joinVerify: { enabled: jvEnabled, failAction: jvFailAction, muteMinutes: jvMinutes, method: jvMethod, muteOnJoin: jvMuteOnJoin, secondEnabled: jvSecond }
       });
     }, '人机验证设置已保存');
     return;
