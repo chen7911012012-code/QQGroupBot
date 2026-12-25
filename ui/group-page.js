@@ -148,6 +148,11 @@ section{display:none}section.on{display:block}
           <option value="none">不禁言</option>
           <option value="mute30d">直接禁言 30 天（验证通过自动解禁）</option>
         </select>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <label class="check"><input type="checkbox" id="jvSecond"> 人机二次验证（第一次验证超时后，再点旧按钮会重新发验证码；第二次验证失败直接踢出本群）</label>
+      </div>
+      <div class="row" style="margin-top:8px">
         <button class="sm" id="jvSave">保存</button>
       </div>
     </div>
@@ -256,6 +261,7 @@ function render() {
   var jv = data.joinVerify || {};
   if ($('jvMethod') && document.activeElement !== $('jvMethod')) $('jvMethod').value = jv.method === 'button' ? 'button' : 'code';
   if ($('jvMuteOnJoin') && document.activeElement !== $('jvMuteOnJoin')) $('jvMuteOnJoin').value = jv.muteOnJoin === 'mute30d' ? 'mute30d' : 'none';
+  if ($('jvSecond') && document.activeElement !== $('jvSecond')) $('jvSecond').checked = jv.secondEnabled === true;
   // 功能开关
   var features = data.features || {};
   var keys = Object.keys(FEATURE_LABELS);
@@ -267,7 +273,7 @@ function render() {
   ['welcomeOn', 'welcomeText', 'welcomeSave', 'qaOn', 'qaQuestion', 'qaAnswer', 'qaSave',
     'levelOn', 'levelMin', 'levelSave', 'starOn', 'starRepo', 'starSave',
     'wlOn', 'wlUrl', 'wlOutside', 'wlSave', 'featureSave',
-    'jvMethod', 'jvMuteOnJoin', 'jvSave'].forEach(function (id) {
+    'jvMethod', 'jvMuteOnJoin', 'jvSecond', 'jvSave'].forEach(function (id) {
     var el = $(id);
     if (el) el.disabled = !p.settings;
   });
@@ -347,6 +353,7 @@ $('jvSave').onclick = function () {
     kind: 'joinVerify',
     method: $('jvMethod').value === 'button' ? 'button' : 'code',
     muteOnJoin: $('jvMuteOnJoin').value === 'mute30d' ? 'mute30d' : 'none',
+    secondEnabled: $('jvSecond').checked,
   }).then(function () { toast('入群验证设置已保存', true); }).catch(function (e) { toast(e.message, false); });
 };
 $('infoBtn').onclick = function () {
