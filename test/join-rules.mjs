@@ -24,6 +24,7 @@ process.env.QQSTARBOT_NO_BROWSER = '1'
 const realFetch = globalThis.fetch
 const approved = []
 const sentTexts = []
+const sentBodies = []
 const githubCalls = []
 
 globalThis.fetch = async (url, init = {}) => {
@@ -43,6 +44,7 @@ globalThis.fetch = async (url, init = {}) => {
     }
     if (target.includes('/messages')) {
       sentTexts.push(String(body?.content ?? body?.markdown?.content ?? ''))
+      sentBodies.push(body ?? {})
       return new Response(JSON.stringify({ id: 'M1' }), { status: 200, headers: { 'content-type': 'application/json' } })
     }
     return new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } })
@@ -252,6 +254,37 @@ check('申请留下审核记录', (finalState.history ?? []).some((h) => String(
   JSON.stringify((finalState.history ?? []).map((h) => h.memberOpenid)))
 check('自动通过的申请会从待处理列表移除', !(finalState.pendingJoins ?? []).some((p) => p.memberOpenid === 'J-OK'),
   JSON.stringify((finalState.pendingJoins ?? []).map((p) => p.memberOpenid)))
+
+// ── 多人申请保留 + 「入群待处理」重发按钮通知 + 只同意最新一条 ──
+approved.length = 0
+sentTexts.length = 0
+sentBodies.length = 0
+emitJoin({ memberOpenid: 'J-KEEP1', username: '保留一', answer: '芝麻开门' })
+await later(120)
+emitJoin({ memberOpenid: 'J-KEEP2', username: '保留二', answer: '芝麻开门' })
+await later(900)
+const keepPending = readState().pendingJoins ?? []
+check('多人申请入群时旧申请不再被删除',
+  keepPending.some((p) => p.memberOpenid === 'J-KEEP1') && keepPending.some((p) => p.memberOpenid === 'J-KEEP2'),
+  JSON.stringify(keepPending.map((p) => p.memberOpenid)))
+sentTexts.length = 0
+sentBodies.length = 0
+emitMessage('入群待处理', { role: 'admin' })
+await later(900)
+const pendingNotices = sentBodies.filter((body) => String(body?.markdown?.content ?? body?.content ?? '').includes('新入群申请'))
+check('「入群待处理」重发全部未处理申请通知（每条带按钮）',
+  pendingNotices.length >= 2
+  && pendingNotices.every((body) => (body?.keyboard?.content?.rows || []).length > 0)
+  && sentTexts.some((text) => text.includes('已重新发送')),
+  JSON.stringify({ notices: pendingNotices.length, texts: sentTexts.map((t) => t.slice(0, 60)) }))
+approved.length = 0
+emitMessage('同意', { role: 'admin' })
+await later(900)
+check('不带参数的「同意」只处理最新一条申请',
+  approved.length === 1 && approved[0].target.includes('/J-KEEP2') && approved[0].op === 'approve',
+  JSON.stringify(approved))
+check('旧申请仍然保留，等待管理员处理',
+  (readState().pendingJoins ?? []).some((p) => p.memberOpenid === 'J-KEEP1'))
 
 console.log(failures === 0 ? '\n全部通过' : `\n${failures} 项失败`)
 serverModule.server.close()
