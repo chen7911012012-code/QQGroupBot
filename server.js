@@ -3023,6 +3023,15 @@ onebot.onMessage = (record) => {
   }
   // OneBot-only 群：QQ号就是成员 id，进入同一套功能流程
   const group = state.groups.find((item) => String(item.groupId ?? '') === String(record.groupId))
+  // 发言人改了群名片/昵称：顺手把后台成员名同步成最新
+  if (group !== undefined && Array.isArray(group.memberList) && String(record.nickname ?? '').trim().length > 0) {
+    const member = group.memberList.find((item) => String(item.userId ?? '') === String(record.userId ?? ''))
+    if (member !== undefined && String(member.name ?? '') !== String(record.nickname)) {
+      member.name = String(record.nickname).slice(0, 80)
+      persist()
+      broadcast()
+    }
+  }
   if (group !== undefined && String(group.groupOpenid).startsWith('onebot:')) {
     void handleOneBotMessage({ accountId: group.accountId, group, record }).catch((error) => {
       logger.warn(`处理 OneBot 群消息失败：${error instanceof Error ? error.message : String(error)}`)
@@ -3032,6 +3041,29 @@ onebot.onMessage = (record) => {
 
 onebot.onNotice = (payload) => {
   const group = state.groups.find((item) => String(item.groupId ?? '') === String(payload.group_id ?? ''))
+  // 群名片 / 群名变更：后台同步成 QQ 最新名称
+  if (payload.notice_type === 'group_card') {
+    const nextName = String(payload.card_new ?? payload.card ?? payload.nickname ?? '').trim()
+    if (group !== undefined && nextName.length > 0 && Array.isArray(group.memberList)) {
+      const member = group.memberList.find((item) => String(item.userId ?? '') === String(payload.user_id ?? ''))
+      if (member !== undefined && String(member.name ?? '') !== nextName) {
+        member.name = nextName.slice(0, 80)
+        persist()
+        broadcast()
+      }
+    }
+    return
+  }
+  if (payload.notice_type === 'group_name' || payload.notice_type === 'group_name_change') {
+    const nextName = String(payload.group_name ?? payload.group_name_new ?? payload.new_group_name ?? '').trim().slice(0, 60)
+    if (group !== undefined && nextName.length > 0 && group.name !== nextName) {
+      group.name = nextName
+      group.updatedAt = new Date().toISOString()
+      persist()
+      broadcast()
+    }
+    return
+  }
   if (payload.notice_type === 'group_increase') {
     const selfId = String(onebot.status.selfId ?? '')
     const userId = String(payload.user_id ?? '')
