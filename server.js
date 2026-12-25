@@ -83,7 +83,8 @@ function ensureLogWindow() {
       'Get-Content -LiteralPath $LogFile -Tail 200 -Encoding UTF8 | ForEach-Object { Write-Host $_ }',
       'Get-Content -LiteralPath $LogFile -Tail 0 -Wait -Encoding UTF8 | ForEach-Object { Write-Host $_ }',
     ].join('\n')
-    writeFileSync(LOG_WINDOW_SCRIPT, script, 'utf8')
+    // Windows PowerShell 5.1 读 .ps1 需要 BOM，否则中文会按 ANSI 解码导致脚本语法错误
+    writeFileSync(LOG_WINDOW_SCRIPT, `\uFEFF${script}`, 'utf8')
     const child = spawn('cmd.exe', [
       '/c', 'start', '', 'powershell.exe', '-NoExit', '-NoProfile', '-ExecutionPolicy', 'Bypass',
       '-File', LOG_WINDOW_SCRIPT, '-LogFile', ALL_LOG_FILE, '-PidFile', LOG_WINDOW_PID,
