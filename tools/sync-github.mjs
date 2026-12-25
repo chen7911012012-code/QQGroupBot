@@ -96,22 +96,28 @@ async function createRepo() {
   console.log(`已创建公开仓库 https://github.com/${OWNER}/${REPO}`)
 }
 
-async function syncFile(relative, buffer) {
+async function syncFile(relative, buffer, knownSha = undefined) {
   const url = `${API}/${relative.split('/').map(encodeURIComponent).join('/')}`
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
-  let existing = await fetchWithTimeout(url, { headers: HEADERS })
-  // GitHub 二级限流会返回 403/429：等一会儿再试一次
-  if (existing.status === 403 || existing.status === 429) {
-    await wait(20_000)
-    existing = await fetchWithTimeout(url, { headers: HEADERS })
-  }
   let sha = ''
-  if (existing.ok) {
-    const data = await existing.json()
-    sha = String(data.sha ?? '')
-    if (sha === blobSha(buffer)) return { skipped: true }
-  } else if (existing.status !== 404) {
-    throw new Error(`读取 ${relative} 失败：HTTP ${existing.status}`)
+  if (typeof knownSha === 'string') {
+    // 调用方已经从 Git Tree 一次性拿到远端 sha：直接比较，不再逐个文件 GET（220 个文件快很多）
+    sha = knownSha
+    if (sha.length > 0 && sha === blobSha(buffer)) return { skipped: true }
+  } else {
+    let existing = await fetchWithTimeout(url, { headers: HEADERS })
+    // GitHub 二级限流会返回 403/429：等一会儿再试一次
+    if (existing.status === 403 || existing.status === 429) {
+      await wait(20_000)
+      existing = await fetchWithTimeout(url, { headers: HEADERS })
+    }
+    if (existing.ok) {
+      const data = await existing.json()
+      sha = String(data.sha ?? '')
+      if (sha === blobSha(buffer)) return { skipped: true }
+    } else if (existing.status !== 404) {
+      throw new Error(`读取 ${relative} 失败：HTTP ${existing.status}`)
+    }
   }
   const put = () => fetchWithTimeout(url, {
     method: 'PUT',
@@ -135,12 +141,30 @@ async function syncFile(relative, buffer) {
   return { ok: true }
 }
 
+/** 一次性拿远端全部文件的 blob sha（Git Tree API），避免 200+ 次逐文件 GET。 */
+async function loadRemoteShas() {
+  try {
+    const response = await fetchWithTimeout(`https://api.github.com/repos/${OWNER}/${REPO}/git/trees/${BRANCH}?recursive=1`, { headers: HEADERS })
+    if (!response.ok) return null
+    const data = await response.json()
+    const map = new Map()
+    for (const item of Array.isArray(data?.tree) ? data.tree : []) {
+      if (item && item.type === 'blob' && typeof item.path === 'string') map.set(item.path, String(item.sha ?? ''))
+    }
+    return map
+  } catch {
+    return null
+  }
+}
+
 async function main() {
   console.log(`检查仓库 ${OWNER}/${REPO}…`)
   if (!await existsRepo()) await createRepo()
   console.log('仓库就绪')
   // 等自动初始化的 main 分支就绪
   await new Promise((resolve) => setTimeout(resolve, 2000))
+  const remoteShas = await loadRemoteShas()
+  console.log(remoteShas ? `远端文件索引 ${remoteShas.size} 个` : '远端文件索引获取失败，退回逐文件比较')
 
   const targets = []
   // 应用本体
@@ -159,11 +183,11 @@ async function main() {
   let failed = 0
   console.log(`开始同步 ${targets.length} 个文件…`)
   for (const { rel, abs: absolute } of targets) {
-    // 每个文件之间留一点间隔，避免触发 GitHub 二级限流（一次同步 200+ 文件）
-    await new Promise((resolve) => setTimeout(resolve, 300))
+    // 有远端索引时只对真正变化的文件请求 API；没有索引时保留间隔避免触发 GitHub 二级限流
+    await new Promise((resolve) => setTimeout(resolve, remoteShas ? 80 : 300))
     if (!existsSync(absolute) || !statSync(absolute).isFile()) continue
     try {
-      const result = await syncFile(rel, readFileSync(absolute))
+      const result = await syncFile(rel, readFileSync(absolute), remoteShas ? (remoteShas.get(rel) ?? '') : undefined)
       if (result.ok) {
         changed += 1
         console.log(`  已同步 ${rel}`)
