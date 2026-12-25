@@ -14,11 +14,11 @@ import { gzipSync } from 'node:zlib'
 import { readFileSync, appendFileSync, existsSync, readdirSync, mkdirSync, writeFileSync, unlinkSync, statSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { connect as netConnect } from 'node:net'
-import { networkInterfaces } from 'node:os'
-import { dirname, join, isAbsolute } from 'node:path'
+import { networkInterfaces, tmpdir } from 'node:os'
+import { dirname, join, isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
-  HOME, getConfig, loadConfig, readState, saveState, saveConfigPatch, newToken,
+  HOME, LOG_DIR, getConfig, loadConfig, readState, saveState, saveConfigPatch, newToken,
   groupKey, defaultGroupFeatures, normalizeGroupFeatures, normalizeModeration,
   normalizeQaEntry, GROUP_FEATURE_KEYS,
 } from './lib/config.js'
@@ -37,6 +37,64 @@ const VERSION = (() => {
 })()
 /** 签到精选池：人挑过的图，签到优先从这里抽（跟 DSH 插件共用同一批图）。 */
 const CHECKIN_POOL_DIR = join(APP_DIR, 'assets', 'checkin-pool')
+
+// ── 统一日志文件 + 独立日志窗口进程 ─────────────────────────────────────────
+const ALL_LOG_FILE = join(LOG_DIR, 'qqstarbot.log')
+const LOG_WINDOW_SCRIPT = join(LOG_DIR, 'show-log-window.ps1')
+const LOG_WINDOW_PID = join(LOG_DIR, 'show-log-window.pid')
+
+function logText(value) {
+  if (typeof value === 'string') return value
+  if (value instanceof Error) return value.stack || value.message
+  try { return JSON.stringify(value) } catch { return String(value) }
+}
+
+function writeAllLog(level, text) {
+  try {
+    mkdirSync(LOG_DIR, { recursive: true })
+    appendFileSync(ALL_LOG_FILE, `${new Date().toISOString()} [${level}] ${text}\n`, 'utf8')
+  } catch {
+    // 日志窗口是辅助能力，写失败不影响机器人
+  }
+}
+
+/** 启动独立日志窗口进程（tail 统一日志文件）；关掉窗口不影响机器人，应用重启会自动补开。 */
+function ensureLogWindow() {
+  if (process.platform !== 'win32') return
+  // 测试（数据目录在临时目录）和显式关闭时不弹窗
+  if (process.env.QQSTARBOT_NO_LOG_WINDOW === '1') return
+  try {
+    if (resolve(HOME).toLowerCase().startsWith(resolve(tmpdir()).toLowerCase())) return
+  } catch { /* 路径比较失败就继续 */ }
+  try {
+    const pid = Number(String(readFileSync(LOG_WINDOW_PID, 'utf8')).trim())
+    if (Number.isFinite(pid) && pid > 1) {
+      try { process.kill(pid, 0); return } catch { /* 旧窗口已关闭，继续重开 */ }
+    }
+  } catch { /* 还没有 PID 文件 */ }
+  try {
+    const script = [
+      "param([string]$LogFile = '', [string]$PidFile = '')",
+      "try { $Host.UI.RawUI.WindowTitle = 'QQ群管机器人 - 实时日志' } catch {}",
+      'try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}',
+      'if ($PidFile) { try { $PID | Out-File -FilePath $PidFile -Encoding ascii -Force } catch {} }',
+      "Write-Host ('日志文件：' + $LogFile + '（关掉本窗口不影响机器人）') -ForegroundColor Cyan",
+      "while (-not (Test-Path -LiteralPath $LogFile)) { Write-Host '等待日志文件创建…'; Start-Sleep -Milliseconds 800 }",
+      'Get-Content -LiteralPath $LogFile -Tail 200 -Encoding UTF8 | ForEach-Object { Write-Host $_ }',
+      'Get-Content -LiteralPath $LogFile -Tail 0 -Wait -Encoding UTF8 | ForEach-Object { Write-Host $_ }',
+    ].join('\n')
+    writeFileSync(LOG_WINDOW_SCRIPT, script, 'utf8')
+    const child = spawn('cmd.exe', [
+      '/c', 'start', '', 'powershell.exe', '-NoExit', '-NoProfile', '-ExecutionPolicy', 'Bypass',
+      '-File', LOG_WINDOW_SCRIPT, '-LogFile', ALL_LOG_FILE, '-PidFile', LOG_WINDOW_PID,
+    ], { detached: true, stdio: 'ignore', windowsHide: false })
+    child.unref()
+  } catch {
+    // 弹窗失败不影响机器人
+  }
+}
+
+ensureLogWindow()
 /**
  * 签到图片类型（跟 DSH 插件保持一致）：二次元 / 风景 / 猫猫 / 美食 / 插画 /
  * 狗狗 / 星空 / 海边 / 花海 / 城市 / 游戏 / 国风 / 水彩 / 像素 / 萌宠 /
@@ -546,10 +604,20 @@ function poolCheckinLabel(file) {
 }
 
 const logger = {
-  info: (msg) => console.log(`${new Date().toISOString()} ${msg}`),
-  warn: (msg) => console.warn(`${new Date().toISOString()} WARN ${msg}`),
-  error: (msg) => console.error(`${new Date().toISOString()} ERROR ${msg}`),
+  info: (msg) => {
+    writeAllLog('INFO', logText(msg))
+    console.log(`${new Date().toISOString()} ${msg}`)
+  },
+  warn: (msg) => {
+    writeAllLog('WARN', logText(msg))
+    console.warn(`${new Date().toISOString()} WARN ${msg}`)
+  },
+  error: (msg) => {
+    writeAllLog('ERROR', logText(msg))
+    console.error(`${new Date().toISOString()} ERROR ${msg}`)
+  },
 }
+writeAllLog('INFO', `===== QQ群管机器人启动（版本 ${VERSION}，数据目录 ${HOME}）=====`)
 
 let state = readState()
 let saveTimer = null
@@ -771,6 +839,13 @@ const auditor = new JoinAuditor({
   groupActions: {
     sendText: (args) => sendTextToGroup(args),
     approveJoin: (args) => approveJoinWithFallback(args),
+    // 入群申请通知带按钮：点一下客户端自动发送「同意/拒绝 申请号」
+    sendKeyboard: async ({ accountId, bot, groupOpenid, markdown, keyboard }) => {
+      const adapter = botForGroup(accountId, groupOpenid) ?? bot
+      if (!adapter || typeof adapter.sendGroupKeyboard !== 'function') return false
+      await adapter.sendGroupKeyboard(groupOpenid, { markdown, keyboard })
+      return true
+    },
   },
 })
 
@@ -942,6 +1017,7 @@ function logEntry(entry) {
   const record = { at: new Date().toISOString(), ...entry }
   state.log.push(record)
   if (state.log.length > 300) state.log = state.log.slice(-300)
+  writeAllLog(entry.level === 'error' ? 'ERROR' : 'EVENT', `${record.at} ${entry.accountName || entry.accountId || ''} ${entry.groupOpenid || ''} ${entry.text || ''}`.trim())
   // 成功发出的消息也落一份到回复日志文件
   if (entry.ok !== false && entry.text) appendReplyLog(record)
   persist()
@@ -1192,9 +1268,59 @@ async function applyAutoRecall({ accountId, bot, groupOpenid, data, messageId, t
  * 图片要能被 QQ 平台拉取：本服务用 /verify/<id>.png 提供（不带 token，文件名是随机 id）。
  */
 const verifications = new Map()   // id → { code, at, members:Set, groupOpenid }
+// 已超时/已处罚的验证：记录旧验证码；之后成员再点旧按钮（发来旧验证码）只提示一次超时，
+// 再点且本群开了「人机二次验证」时重新发验证码（第二次验证失败直接踢出）。
+const expiredVerifications = new Map()   // accountId:groupOpenid:memberOpenid → { at, codes, name, prompted, second }
+const passedVerificationMembers = new Map() // accountId:groupOpenid:memberOpenid → at
 // 验证有效期：默认 2 分钟（测试可用 QQSTARBOT_VERIFY_TTL_MS 调短，避免真等两分钟）
 const VERIFY_TTL_MS = Math.max(1, Number(process.env.QQSTARBOT_VERIFY_TTL_MS) || 2 * 60_000)
 const VERIFY_MAX_FAIL = 2
+
+function verifyMemberKey(accountId, groupOpenid, memberOpenid) {
+  return `${accountId}:${groupOpenid}:${memberOpenid}`
+}
+
+function rememberPassedVerifyMember(accountId, groupOpenid, memberOpenid) {
+  const now = Date.now()
+  for (const [key, at] of passedVerificationMembers) {
+    if (now - at > 30 * 60_000) passedVerificationMembers.delete(key)
+  }
+  passedVerificationMembers.set(verifyMemberKey(accountId, groupOpenid, memberOpenid), now)
+}
+
+function memberPassedVerifyRecently(accountId, groupOpenid, memberOpenid) {
+  const at = passedVerificationMembers.get(verifyMemberKey(accountId, groupOpenid, memberOpenid))
+  return at !== undefined && Date.now() - at < 30 * 60_000
+}
+
+function joinVerifySecondFor(accountId, groupOpenid) {
+  const rule = state.joinVerifyRules?.[groupKey(accountId, groupOpenid)] ?? {}
+  return rule.secondEnabled === true
+}
+
+/** 记下这次验证的旧验证码：之后点旧按钮/发旧验证码时用来识别。 */
+function rememberExpiredVerification(entry) {
+  const codes = new Set()
+  if (entry.code) codes.add(String(entry.code))
+  for (const option of Array.isArray(entry.options) ? entry.options : []) {
+    if (option && option.code) codes.add(String(option.code))
+  }
+  expiredVerifications.set(verifyMemberKey(entry.accountId, entry.groupOpenid, entry.memberOpenid), {
+    at: Date.now(),
+    codes: [...codes],
+    name: entry.memberName || '',
+    prompted: false,
+    second: entry.second === true,
+    action: entry.failAction === 'mute' ? 'mute' : 'kick',
+    mutedOnJoin: entry.mutedOnJoin === true,
+  })
+  if (expiredVerifications.size > 500) {
+    const now = Date.now()
+    for (const [key, record] of expiredVerifications) {
+      if (now - (Number(record?.at) || 0) > 30 * 60_000) expiredVerifications.delete(key)
+    }
+  }
+}
 
 /** 每个群上一次「正确数字按钮」的位置：下次生成不能落在同一个位置。 */
 const lastVerifyCorrectIndex = new Map()
@@ -1291,6 +1417,7 @@ function startVerification(accountId, groupOpenid, memberOpenid, memberName, rul
     failAction: rule.failAction === 'mute' ? 'mute' : 'kick',
     muteMinutes: Number(rule.muteMinutes) || 60,
     minutes: Math.max(1, Number(rule.minutes) || 2),
+    second: rule.second === true,
   }
   verifications.set(id, entry)
   // 群里正在全员禁言 / 定时禁言时段中：先不验证、不建倒计时，
@@ -1317,6 +1444,7 @@ async function expireVerification(entry) {
   if (entry.deferred === true) return
   verifications.delete(entry.id)
   if (entry.timer !== undefined) clearTimeout(entry.timer)
+  rememberExpiredVerification(entry)
   const name = entry.memberName || entry.memberOpenid
   const bot = botForGroup(entry.accountId, entry.groupOpenid) ?? bots.get(entry.accountId) ?? null
   if (bot === null) {
@@ -1326,7 +1454,7 @@ async function expireVerification(entry) {
     })
     return
   }
-  const action = entry.failAction === 'mute' ? 'mute' : 'kick'
+  const action = entry.second === true ? 'kick' : (entry.failAction === 'mute' ? 'mute' : 'kick')
   const minutes = Math.max(1, Math.min(43200, Math.round(Number(entry.muteMinutes) || 60)))
   // 入群时已经按「直接禁言 30 天」处理过的话，失败处罚不能把它缩短
   const keepUntil = entry.mutedOnJoin === true ? (Number(entry.muteExpiresAt) || 0) : 0
@@ -1393,10 +1521,10 @@ function verifyImageUrl(id) {
  * 处理入群验证：新成员进群 → 发验证码。
  * 返回 true 表示这条入群事件已被验证流程接管（不再走欢迎流程）。
  */
-async function handleJoinVerify({ accountId, bot, groupOpenid, memberOpenid, memberName, minutes = 2, skipMuteCheck = false }) {
+async function handleJoinVerify({ accountId, bot, groupOpenid, memberOpenid, memberName, minutes = 2, skipMuteCheck = false, second = false }) {
   if (!isFeatureOn(accountId, groupOpenid, 'joinVerify')) return false
   const rule = state.joinVerifyRules?.[groupKey(accountId, groupOpenid)] ?? {}
-  const failAction = rule.failAction === 'mute' ? 'mute' : 'kick'
+  const failAction = second ? 'kick' : (rule.failAction === 'mute' ? 'mute' : 'kick')
   const muteMinutes = Number(rule.muteMinutes) || 60
   const adapter = botForGroup(accountId, groupOpenid) ?? bot
   // 按钮验证需要官方机器人（OneBot 没有消息按钮），且平台要开通互动事件权限；
@@ -1417,7 +1545,7 @@ async function handleJoinVerify({ accountId, bot, groupOpenid, memberOpenid, mem
   // 按钮方式不需要成员发言，所以不用延后。
   if (method === 'code' && skipMuteCheck !== true && await isGroupAllMuted(accountId, groupOpenid, bot)) {
     const entry = startVerification(accountId, groupOpenid, memberOpenid, memberName, {
-      failAction, muteMinutes, deferred: true, method,
+      failAction, muteMinutes, deferred: true, method, second,
     })
     entry.failAction = failAction
     entry.muteMinutes = muteMinutes
@@ -1431,7 +1559,7 @@ async function handleJoinVerify({ accountId, bot, groupOpenid, memberOpenid, mem
     // 欢迎语照常发（返回 false 让 handleMemberAdd 继续走欢迎流程）
     return false
   }
-  const entry = startVerification(accountId, groupOpenid, memberOpenid, memberName, { failAction, muteMinutes, minutes: effectiveMinutes, method })
+  const entry = startVerification(accountId, groupOpenid, memberOpenid, memberName, { failAction, muteMinutes, minutes: effectiveMinutes, method, second })
   entry.failAction = failAction
   entry.muteMinutes = muteMinutes
   // 按钮验证用「指令按钮」：点击后客户端自动发送 @机器人 + 数字，需要成员能发言，
@@ -1445,7 +1573,8 @@ async function handleJoinVerify({ accountId, bot, groupOpenid, memberOpenid, mem
   }
   if (method === 'button') {
     try {
-      const buttonText = `欢迎 ${memberName || '新成员'} 进群！请在 ${effectiveMinutes} 分钟内点击下方与图片里 6 位验证码相同的数字按钮（点一下会自动发送验证码，不用手动输入）；也可以直接 @我 回复图片里的 6 位验证码。答错 2 次会被${failAction === 'mute' ? `禁言 ${muteMinutes} 分钟` : '移出'}。`
+      const greeting = second ? '你正在进行第二次验证，如果此次验证失败，将被踢出群聊。' : `欢迎 ${memberName || '新成员'} 进群！`
+      const buttonText = `${greeting}请在 ${effectiveMinutes} 分钟内点击下方与图片里 6 位验证码相同的数字按钮（点一下会自动发送验证码，不用手动输入）；也可以直接 @我 回复图片里的 6 位验证码。答错 2 次会被${failAction === 'mute' ? `禁言 ${muteMinutes} 分钟` : '移出'}。`
       const markdown = `![验证码 #320px #128px](${verifyImageUrl(entry.id)})\n\n<qqbot-at-user id="${memberOpenid}"/> ${buttonText}`
       await adapter.sendGroupKeyboard(groupOpenid, { markdown, keyboard: verifyKeyboard(entry.options) })
       entry.sent = true
@@ -1469,7 +1598,7 @@ async function handleJoinVerify({ accountId, bot, groupOpenid, memberOpenid, mem
   }
   const url = verifyImageUrl(entry.id)
   const text = [
-    `欢迎 ${memberName || '新成员'} 进群！`,
+    second ? '你正在进行第二次验证，如果此次验证失败，将被踢出群聊。' : `欢迎 ${memberName || '新成员'} 进群！`,
     `请在 ${effectiveMinutes} 分钟内 @我 回复图片里的 6 位验证码（答错 2 次会被${failAction === 'mute' ? `禁言 ${muteMinutes} 分钟` : '移出'}）。`,
   ].join('\n')
   try {
@@ -1559,7 +1688,37 @@ async function tryVerifyCode({ accountId, bot, groupOpenid, data, text }) {
   if (memberOpenid.length === 0) return false
   const entry = [...verifications.values()].find((item) => item.accountId === accountId
     && item.groupOpenid === groupOpenid && item.memberOpenid === memberOpenid)
-  if (entry === undefined) return false
+  if (entry === undefined) {
+    // 超时/处罚后旧按钮还在：成员再点旧按钮（客户端会发来旧验证码）。
+    // 只提示一次「验证已超时」；再点且开了「人机二次验证」时重新发验证码。
+    const expired = expiredVerifications.get(verifyMemberKey(accountId, groupOpenid, memberOpenid))
+    if (expired !== undefined && Date.now() - (Number(expired.at) || 0) < 30 * 60_000) {
+      const oldAnswer = String(text ?? '').replace(/\D/g, '')
+      if (oldAnswer.length > 0 && (expired.codes || []).includes(oldAnswer)) {
+        if (memberPassedVerifyRecently(accountId, groupOpenid, memberOpenid)) return true
+        if (expired.prompted !== true) {
+          expired.prompted = true
+          await safeSend(bot, groupOpenid, '验证已超时。', 'join-verify')
+          return true
+        }
+        if (expired.second === true) return true
+        if (!joinVerifySecondFor(accountId, groupOpenid)) return true
+        // 第一次验证超时可能把成员禁言了：二次验证前先解禁，否则他发不出验证码
+        if (expired.action === 'mute' || expired.mutedOnJoin === true) {
+          try {
+            await unmuteMemberWithFallback({ accountId, bot, groupOpenid, memberOpenid })
+          } catch (error) {
+            logger.warn(`二次验证前解除禁言失败：${error instanceof Error ? error.message : String(error)}`)
+          }
+        }
+        await handleJoinVerify({
+          accountId, bot, groupOpenid, memberOpenid, memberName: expired.name, minutes: 2, skipMuteCheck: true, second: true,
+        })
+        return true
+      }
+    }
+    return false
+  }
   const name = entry.memberName || memberOpenid
   // 禁言期间入群、被延后验证的成员：禁言结束后发第一条消息 → 撤回它并 @ 对方发验证码（5 分钟）
   if (entry.deferred === true) {
@@ -1571,7 +1730,7 @@ async function tryVerifyCode({ accountId, bot, groupOpenid, data, text }) {
     await recallMessage({ bot, accountId, groupOpenid, messageId: String(data?.id ?? ''), via: '', text, memberOpenid }).catch(() => {})
     verifications.delete(entry.id)
     await handleJoinVerify({
-      accountId, bot, groupOpenid, memberOpenid, memberName: name, minutes: 5, skipMuteCheck: true,
+      accountId, bot, groupOpenid, memberOpenid, memberName: name, minutes: 5, skipMuteCheck: true, second: entry.second === true,
     })
     return true
   }
@@ -1580,6 +1739,7 @@ async function tryVerifyCode({ accountId, bot, groupOpenid, data, text }) {
   if (answer === entry.code) {
     verifications.delete(entry.id)
     if (entry.timer !== undefined) clearTimeout(entry.timer)
+    rememberPassedVerifyMember(accountId, groupOpenid, memberOpenid)
     let lifted = true
     if (entry.mutedOnJoin === true) {
       try {
@@ -1602,7 +1762,8 @@ async function tryVerifyCode({ accountId, bot, groupOpenid, data, text }) {
   if (entry.failures >= VERIFY_MAX_FAIL) {
     verifications.delete(entry.id)
     if (entry.timer !== undefined) clearTimeout(entry.timer)
-    const action = entry.failAction || String(getConfig().joinVerifyFailAction ?? 'kick')
+    rememberExpiredVerification(entry)
+    const action = entry.second === true ? 'kick' : (entry.failAction || String(getConfig().joinVerifyFailAction ?? 'kick'))
     const minutes = entry.muteMinutes || Number(getConfig().joinVerifyMuteMinutes) || 60
     let ok = true
     let detail = ''
@@ -1686,6 +1847,7 @@ async function tryVerifyInteraction({ accountId, bot, data, eventId }) {
   if (option.correct === true) {
     verifications.delete(entry.id)
     if (entry.timer !== undefined) clearTimeout(entry.timer)
+    rememberPassedVerifyMember(accountId, groupOpenid, memberOpenid)
     let lifted = true
     if (entry.mutedOnJoin === true) {
       try {
@@ -1705,11 +1867,12 @@ async function tryVerifyInteraction({ accountId, bot, data, eventId }) {
     return
   }
   entry.failures += 1
-  const action = entry.failAction === 'mute' ? 'mute' : 'kick'
+  const action = entry.second === true ? 'kick' : (entry.failAction === 'mute' ? 'mute' : 'kick')
   const minutes = Math.max(1, Math.min(43200, Math.round(Number(entry.muteMinutes) || 60)))
   if (entry.failures >= VERIFY_MAX_FAIL) {
     verifications.delete(entry.id)
     if (entry.timer !== undefined) clearTimeout(entry.timer)
+    rememberExpiredVerification(entry)
     let ok = true
     let detail = ''
     try {
@@ -1927,6 +2090,7 @@ function groupPageState(resolved) {
       muteOnJoin: state.joinVerifyRules?.[key]?.muteOnJoin === 'mute30d' ? 'mute30d' : 'none',
       failAction: state.joinVerifyRules?.[key]?.failAction === 'mute' ? 'mute' : 'kick',
       muteMinutes: Number(state.joinVerifyRules?.[key]?.muteMinutes) || 60,
+      secondEnabled: state.joinVerifyRules?.[key]?.secondEnabled === true,
     },
     features,
     featureKeys: GROUP_FEATURE_KEYS,
@@ -2054,6 +2218,7 @@ async function handleGroupApi({ req, res, url, resolved }) {
         muteMinutes: Math.max(1, Math.min(43200, Number(previous.muteMinutes) || 60)),
         method: body.method === 'button' ? 'button' : 'code',
         muteOnJoin: body.muteOnJoin === 'mute30d' ? 'mute30d' : 'none',
+        secondEnabled: body.secondEnabled === undefined ? previous.secondEnabled === true : body.secondEnabled === true,
         updatedAt: new Date().toISOString(),
       }
     } else if (kind === 'features') {
@@ -2888,22 +3053,11 @@ onebot.onNotice = (payload) => {
     if (group !== undefined) markGroupNotMember(group.accountId, group.groupOpenid, 'OneBot 检测到被移出群')
     return
   }
-  if (group === undefined) return
-  if (payload.notice_type === 'group_increase') {
-    void handleOneBotMemberAdd({ accountId: group.accountId, group, payload }).catch((error) => {
-      logger.warn(`处理 OneBot 入群事件失败：${error instanceof Error ? error.message : String(error)}`)
-    })
-  }
+  // 入群/退群事件只由官方机器人事件处理；OneBot 只用于补全 QQ号/QQ等级/昵称，不再兜底触发入群。
 }
 
-onebot.onRequest = (payload) => {
-  const group = state.groups.find((item) => String(item.groupId ?? '') === String(payload.group_id ?? ''))
-  if (group === undefined) return
-  if (payload.request_type === 'group') {
-    void handleOneBotJoinRequest({ accountId: group.accountId, group, payload }).catch((error) => {
-      logger.warn(`处理 OneBot 入群申请失败：${error instanceof Error ? error.message : String(error)}`)
-    })
-  }
+onebot.onRequest = () => {
+  // 入群申请只由官方事件处理；OneBot 的 group 请求不再触发审批流程。
 }
 
 /** 官方接口不可用时，用 OneBot 群号/成员 QQ 号执行群管动作。 */
@@ -3267,19 +3421,32 @@ async function handleGroupMessage({ accountId, data }) {
     return
   }
 
+  // 「入群待处理」：把本群所有未处理的入群申请通知重新发一遍（带同意/拒绝按钮）
+  if (/^入群待处理$/u.test(text)) {
+    const count = await auditor.resendPendingJoins({ accountId, groupOpenid }).catch(() => 0)
+    reply = count > 0
+      ? `已重新发送 ${count} 条待处理的入群申请通知（每条都带按钮，点对应按钮即可处理）。`
+      : '当前没有待处理的入群申请。'
+    action = 'join-pending'
+    done = count > 0
+  } else {
   const approve = /^(同意|通过|拒绝|不同意)\s*(.*)$/u.exec(text)
   if (approve !== null) {
     const ok = approve[1] === '同意' || approve[1] === '通过'
     const token = approve[2].trim().toUpperCase()
+    const noticeCode = (item) => String(item.joinRequestId || item.memberOpenid || item.id || '')
+      .replace(/[^A-Za-z0-9]/g, '').slice(-6).toUpperCase()
     let list = pending()
     if (token.length > 0) {
-      list = list.filter((item) => item.memberOpenid.toUpperCase() === token
+      list = list.filter((item) => noticeCode(item) === token
+        || item.memberOpenid.toUpperCase() === token
         || item.memberOpenid.toUpperCase().startsWith(token)
         || String(item.username ?? '').toUpperCase().includes(token))
     }
     if (list.length === 0) reply = '没有找到对应的入群申请。'
-    else if (list.length > 1) reply = '匹配到多条申请，请带上更完整的昵称。'
     else {
+      // 匹配到多条（同名 / 同一人重复申请）时只处理最新的一条，旧的保持不动
+      list = [...list].sort((left, right) => String(right.at ?? '').localeCompare(String(left.at ?? '')))
       const item = list[0]
       try {
         await approveJoinWithFallback({ accountId, bot, groupOpenid, memberOpenid: item.memberOpenid, joinRequestId: item.joinRequestId, approve: ok })
@@ -3338,7 +3505,8 @@ async function handleGroupMessage({ accountId, data }) {
   } else if (/^(帮助|指令|命令|help|\?)$/iu.test(text)) {
     reply = [
       '可用指令：',
-      '同意 昵称 / 拒绝 昵称 —— 处理入群申请',
+      '入群待处理 —— 重发所有未处理的入群申请通知（带按钮）',
+      '同意 / 拒绝 昵称或申请号 —— 处理入群申请（多条时只处理最新一条）',
       '撤回 —— 引用消息后发，撤这条',
       '禁 @某人 30 / 解 @某人 —— 禁言/解禁',
       '踢 @某人 / 飞 @某人 —— 移出群',
@@ -3346,6 +3514,7 @@ async function handleGroupMessage({ accountId, data }) {
     ].join('\n')
     action = 'help'
     done = true
+  }
   }
   // 问答库已在 handleGroupMessage 开头统一处理（任何成员都能触发），这里不再重复
   if (reply.length > 0) await safeSend(bot, groupOpenid, reply, action || 'group-command', passive)
@@ -4195,6 +4364,9 @@ const server = createServer(async (req, res) => {
             muteOnJoin: body.joinVerify.muteOnJoin === undefined
               ? (previous.muteOnJoin === 'mute30d' ? 'mute30d' : 'none')
               : (body.joinVerify.muteOnJoin === 'mute30d' ? 'mute30d' : 'none'),
+            secondEnabled: body.joinVerify.secondEnabled === undefined
+              ? previous.secondEnabled === true
+              : body.joinVerify.secondEnabled === true,
             updatedAt: new Date().toISOString(),
           }
           state.joinVerifyRules[key] = rule
